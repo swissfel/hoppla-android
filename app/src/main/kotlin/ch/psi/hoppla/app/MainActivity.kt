@@ -19,6 +19,7 @@ class MainActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var user: EditText
     private lateinit var cluster: EditText
+    private lateinit var gateway: EditText
     private lateinit var startPage: EditText
     private lateinit var status: TextView
     private lateinit var connect: Button
@@ -38,6 +39,7 @@ class MainActivity : Activity() {
 
         user = field(settings.user, "your PSI user name")
         cluster = field(settings.cluster, "ra.psi.ch")
+        gateway = field(settings.gateway, "hopx.psi.ch")
         startPage = field(settings.startPage, "https://...").apply { inputType = InputType.TYPE_TEXT_VARIATION_URI }
         status = TextView(this).apply { textSize = 18f; setTypeface(typeface, Typeface.BOLD); setPadding(0, pad, 0, pad / 2) }
         connect = Button(this).apply { setOnClickListener { onConnect() } }
@@ -56,6 +58,7 @@ class MainActivity : Activity() {
             addView(TextView(context).apply { text = "Hop into PSI"; textSize = 22f })
             addView(label("PSI user name")); addView(user)
             addView(label("Cluster you have access to")); addView(cluster)
+            addView(label("Gateway")); addView(gateway)
             addView(status)
             addView(connect)
             addView(label("Start page of the PSI browser")); addView(startPage)
@@ -92,6 +95,7 @@ class MainActivity : Activity() {
     private fun saveFields() {
         settings.user = user.text.toString()
         settings.cluster = cluster.text.toString()
+        settings.gateway = gateway.text.toString()
         settings.startPage = startPage.text.toString()
     }
 
@@ -124,6 +128,7 @@ class MainActivity : Activity() {
         browse.visibility = if (s == State.CONNECTED) View.VISIBLE else View.GONE
         user.isEnabled = s == State.DISCONNECTED
         cluster.isEnabled = s == State.DISCONNECTED
+        gateway.isEnabled = s == State.DISCONNECTED
         log.text = Hub.logText()
     }
 }

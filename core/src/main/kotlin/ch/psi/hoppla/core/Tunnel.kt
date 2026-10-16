@@ -59,6 +59,15 @@ class Tunnel(
         private set
     var onState: (State, String) -> Unit = { _, _ -> }
 
+    init {
+        if (System.getProperty("hoppla.debug") == "1" || DEBUG) {
+            JSch.setLogger(object : com.jcraft.jsch.Logger {
+                override fun isEnabled(level: Int) = level >= com.jcraft.jsch.Logger.INFO
+                override fun log(level: Int, message: String) = log("jsch: $message")
+            })
+        }
+    }
+
     private val jsch = JSch().apply {
         dataDir.mkdirs()
         val kh = File(dataDir, "known_hosts").apply { if (!exists()) createNewFile() }
@@ -97,6 +106,7 @@ class Tunnel(
             setState(State.CONNECTED, "Connected through ${cfg.cluster}.")
             watch()
         } catch (e: Exception) {
+            log("error: $e")
             val msg = explain(e)
             if (msg == LOGIN_FAILED && gateway == null) rateLimit.failure()
             disconnect(quiet = true)
@@ -181,8 +191,11 @@ class Tunnel(
     private fun watch() = thread(isDaemon = true, name = "hopx-watch") {
         while (!stopping) {
             Thread.sleep(2000)
-            val alive = gateway?.isConnected == true && shell?.isClosed == false && cluster?.isConnected == true
-            if (!alive && !stopping) {
+            val gw = gateway?.isConnected == true
+            val sh = shell?.isClosed == false
+            val cl = cluster?.isConnected == true
+            if (!(gw && sh && cl) && !stopping) {
+                log("connection check: gateway=$gw setup-session=$sh cluster=$cl")
                 disconnect(quiet = true)
                 setState(State.DISCONNECTED, "The connection ended. Only one hopx session per user is allowed, " +
                         "and sessions end after 12 hours.")
@@ -229,6 +242,7 @@ class Tunnel(
     }
 
     companion object {
+        @JvmStatic var DEBUG = false
         const val LOGIN_FAILED = "Login failed: wrong user name, password or MFA code."
         private val YES_NO = Regex("""\((y|yes)\s*/\s*(n|no)\)|\[(y|yes)\s*/\s*(n|no)]""", RegexOption.IGNORE_CASE)
 

@@ -15,7 +15,8 @@ abstract class ProxyServer(private val port: Int, private val name: String, prot
     private var server: ServerSocket? = null
 
     fun start() {
-        val s = ServerSocket(port, 50, InetAddress.getLoopbackAddress())  // only this device
+        // only this device; explicitly IPv4, Android's getLoopbackAddress() is ::1 (clients use 127.0.0.1)
+        val s = ServerSocket(port, 50, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
         server = s
         thread(isDaemon = true, name = name) {
             while (!s.isClosed) {
@@ -43,7 +44,8 @@ abstract class ProxyServer(private val port: Int, private val name: String, prot
             remote.output.write(firstBytes)
             remote.output.flush()
         }
-        val up = thread(isDaemon = true) { copy(client.getInputStream(), remote.output); remote.close() }
+        // client finished sending (half-close): pass the EOF on, but keep receiving the reply
+        val up = thread(isDaemon = true) { copy(client.getInputStream(), remote.output); runCatching { remote.output.close() } }
         copy(remote.input, client.getOutputStream())
         runCatching { client.close() }
         remote.close()

@@ -33,8 +33,10 @@ class TunnelService : Service() {
         if (Hub.tunnel != null) return
         goForeground("Connecting...")
         val prefs = Settings(this)
-        val cfg = TunnelConfig(user = prefs.user, cluster = prefs.cluster,
+        val (gwHost, gwPort) = prefs.gateway.split(":").let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: 22) }
+        val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, cluster = prefs.cluster,
                                httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT)
+        Tunnel.DEBUG = true  // prototype: detailed log
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log)
         t.onState = { s, msg ->
             Hub.update(s, msg)
@@ -109,6 +111,9 @@ class Settings(c: Context) {
     var user: String
         get() = p.getString("user", "") ?: ""
         set(v) = p.edit().putString("user", v.trim()).apply()
+    var gateway: String  // host or host:port
+        get() = p.getString("gateway", "hopx.psi.ch") ?: "hopx.psi.ch"
+        set(v) = p.edit().putString("gateway", v.trim().ifEmpty { "hopx.psi.ch" }).apply()
     var cluster: String
         get() = p.getString("cluster", "ra.psi.ch") ?: "ra.psi.ch"
         set(v) = p.edit().putString("cluster", v.trim().ifEmpty { "ra.psi.ch" }).apply()

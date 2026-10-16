@@ -32,6 +32,7 @@ object Hub {
 
     fun log(line: String) {
         if (line.isBlank()) return
+        android.util.Log.i("Hoppla", line)
         synchronized(logLines) {
             line.lines().filter { it.isNotBlank() }.forEach { logLines.addLast(it) }
             while (logLines.size > 200) logLines.removeFirst()

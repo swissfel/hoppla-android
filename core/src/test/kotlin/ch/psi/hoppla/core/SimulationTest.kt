@@ -56,6 +56,8 @@ class SimulationTest {
         t.connect()
         try {
             assertEquals(State.CONNECTED, t.state)
+            Thread.sleep(5000)  // the connection monitor must not drop a healthy connection
+            assertEquals(State.CONNECTED, t.state)
             println("prompts: ${answers.asked}")
             assertTrue(answers.asked.any { "Password" in it } && answers.asked.any { "Verification" in it })
             // what the in-app browser does: plain http and https (CONNECT) through the HTTP proxy
