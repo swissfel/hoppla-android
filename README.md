@@ -1,0 +1,48 @@
+# Hoppla for Android (prototype)
+
+*Hop into PSI from your phone.* The Android sibling of [Hoppla](https://github.com/swissfel/hoppla):
+it logs in to the `hopx.psi.ch` gateway (password + MFA), keeps the required interactive "setup
+connection" open, logs in to a cluster you have access to (default: Ra) through it, and lets you
+browse PSI-internal pages in a built-in **PSI browser**.
+
+> **Unofficial prototype, use at your own risk.** Not a PSI IT service; no warranty or support
+> (see [LICENSE](LICENSE), MIT). It does not bypass any access rule: you need a PSI account, MFA and
+> access rights to the cluster. hopx blocks your address for a while after failed or frequent logins.
+
+## Install
+
+1. On the phone, download [hoppla-android.apk](https://github.com/swissfel/hoppla-android/releases/latest/download/hoppla-android.apk).
+2. Open it. Android asks to allow installing apps from this source (your browser or file manager): allow it once.
+3. Open **Hoppla**, enter your PSI user name, tap **Connect**, and answer the login dialogs:
+   PSI password, then approve the MFA request (or type the code), then your password for the cluster.
+4. When it shows **Connected**, tap **Open PSI browser**.
+
+While connected, a notification keeps the connection alive (with a *Disconnect* button). Other apps can
+use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they offer proxy settings.
+
+## Status
+
+Prototype. Working: login flow (also against the simulated hopx), the setup connection, cluster login
+through it, the in-app browser via HTTP proxy (CONNECT for https), SOCKS5 for other apps, pause between
+login attempts. Not yet: a system-wide "PSI only" VPN (so every app and the normal browser work),
+saved cluster SSH keys, settings for extra port forwards.
+
+## Development
+
+```
+./gradlew :app:assembleRelease          # APK in app/build/outputs/apk/release/
+```
+Needs JDK 17 and the Android SDK (platform 35). `core/` is plain Kotlin (no Android) with the tunnel,
+proxies and rate limit; its tests run against the desktop project's simulated hopx:
+
+```
+(cd ../hoppla && python tools/fake_hopx.py &)       # needs paramiko
+./gradlew :core:test -Dhoppla.fakeHop=127.0.0.1:2022
+```
+
+`.github/workflows/build.yml` runs these tests, builds the APK on every push and publishes it on a
+`v*` tag. Releases are signed with the key in the repository secrets so updates install over older versions.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Provided as is, without warranty or support; use at your own risk.

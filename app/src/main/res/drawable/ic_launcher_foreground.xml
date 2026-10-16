@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- a hop: an arc from left to right over a gap, landing on a dot -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="7" android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M34,68 Q54,22 74,68" />
+    <path android:fillColor="#FFFFFF" android:pathData="M74,68 m-7,0 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0" />
+    <path android:fillColor="#FFFFFF" android:pathData="M27,74 h14 v5 h-14 z M67,74 h14 v5 h-14 z" />
+</vector>

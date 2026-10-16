@@ -1,0 +1,255 @@
+package ch.psi.hoppla.core
+
+import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.ChannelShell
+import com.jcraft.jsch.JSch
+import com.jcraft.jsch.JSchException
+import com.jcraft.jsch.Session
+import com.jcraft.jsch.UIKeyboardInteractive
+import com.jcraft.jsch.UserInfo
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import kotlin.concurrent.thread
+
+/**
+ * Same design as the desktop Hoppla:
+ *  1. an interactive "setup connection" to hopx (shell with a pty, password + MFA) that stays open;
+ *     hopx only lets tunnels through while it is open, and allows one per user
+ *  2. a second SSH login to a cluster (Ra) through that connection
+ *  3. proxies / forwards that open channels on the cluster connection
+ * hopx blocks addresses after failed or frequent logins, so: one attempt per connect,
+ * never an automatic reconnect, and a pause between attempts (RateLimit).
+ */
+data class Forward(val localPort: Int, val host: String, val port: Int)
+
+data class TunnelConfig(
+    val user: String,
+    val gateway: String = "hopx.psi.ch",
+    val gatewayPort: Int = 22,
+    val cluster: String = "ra.psi.ch",
+    val clusterPort: Int = 22,
+    val httpProxyPort: Int = 8080,
+    val socksPort: Int = 1080,
+    val forwards: List<Forward> = emptyList(),
+)
+
+/** How the tunnel asks the person in front of the screen. Return null to cancel. */
+interface Prompter {
+    fun ask(title: String, prompt: String, secret: Boolean): String?
+    fun confirm(title: String, question: String): Boolean
+}
+
+enum class State { DISCONNECTED, CONNECTING, CONNECTED }
+
+class TunnelException(message: String) : Exception(message)
+
+/** A connection to host:port inside PSI, opened through the cluster. */
+class Stream(val input: InputStream, val output: OutputStream, private val onClose: () -> Unit) {
+    fun close() = runCatching { onClose() }.let { }
+}
+
+class Tunnel(
+    private val cfg: TunnelConfig,
+    private val prompter: Prompter,
+    private val dataDir: File,
+    private val log: (String) -> Unit = {},
+) {
+    @Volatile var state = State.DISCONNECTED
+        private set
+    var onState: (State, String) -> Unit = { _, _ -> }
+
+    private val jsch = JSch().apply {
+        dataDir.mkdirs()
+        val kh = File(dataDir, "known_hosts").apply { if (!exists()) createNewFile() }
+        setKnownHosts(kh.absolutePath)
+    }
+    private var gateway: Session? = null
+    private var cluster: Session? = null
+    private var shell: ChannelShell? = null
+    private val servers = mutableListOf<ProxyServer>()
+    @Volatile private var stopping = false
+
+    val rateLimit = RateLimit(File(dataDir, "ratelimit.properties"))
+
+    /** Blocks until connected (or throws TunnelException). Call from a background thread. */
+    fun connect() {
+        check(state == State.DISCONNECTED) { "already connected" }
+        rateLimit.waitSeconds().let { if (it > 0) throw TunnelException(RateLimit.message(it)) }
+        stopping = false
+        setState(State.CONNECTING, "Connecting to ${cfg.gateway}...")
+        rateLimit.attempt()
+        try {
+            val gw = login(cfg.gateway, cfg.gatewayPort, null, "PSI gateway (${cfg.gateway})",
+                           "keyboard-interactive")
+            gateway = gw
+            rateLimit.success()
+            openSetupConnection(gw)
+            Thread.sleep(1500)  // let hopx open the way in before we use it
+            val local = gw.setPortForwardingL("127.0.0.1", 0, cfg.cluster, cfg.clusterPort)
+            setState(State.CONNECTING, "Logging in to ${cfg.cluster}...")
+            val cl = login("127.0.0.1", local, cfg.cluster, cfg.cluster,
+                           "publickey,keyboard-interactive,password")
+            cluster = cl
+            for (f in cfg.forwards) cl.setPortForwardingL("127.0.0.1", f.localPort, f.host, f.port)
+            servers += HttpProxyServer(cfg.httpProxyPort, ::open, log).also { it.start() }
+            servers += Socks5Server(cfg.socksPort, ::open, log).also { it.start() }
+            setState(State.CONNECTED, "Connected through ${cfg.cluster}.")
+            watch()
+        } catch (e: Exception) {
+            val msg = explain(e)
+            if (msg == LOGIN_FAILED && gateway == null) rateLimit.failure()
+            disconnect(quiet = true)
+            setState(State.DISCONNECTED, msg)
+            throw TunnelException(msg)
+        }
+    }
+
+    fun disconnect(quiet: Boolean = false) {
+        stopping = true
+        servers.forEach { it.stop() }
+        servers.clear()
+        runCatching { cluster?.disconnect() }
+        runCatching { shell?.disconnect() }
+        runCatching { gateway?.disconnect() }
+        cluster = null; shell = null; gateway = null
+        if (!quiet) setState(State.DISCONNECTED, "Disconnected.")
+    }
+
+    /** Opens host:port inside PSI through the cluster connection. */
+    fun open(host: String, port: Int): Stream {
+        val s = cluster ?: throw TunnelException("not connected")
+        val ch = s.openChannel("direct-tcpip") as ChannelDirectTCPIP
+        ch.setHost(host)
+        ch.setPort(port)
+        val input = ch.inputStream
+        val output = ch.outputStream
+        ch.connect(15000)
+        return Stream(input, output) { ch.disconnect() }
+    }
+
+    // ------------------------------------------------------------------ internals
+
+    private fun setState(s: State, message: String) {
+        state = s
+        log(message)
+        onState(s, message)
+    }
+
+    private fun login(host: String, port: Int, alias: String?, label: String, methods: String): Session {
+        val s = jsch.getSession(cfg.user, host, port)
+        if (alias != null) s.hostKeyAlias = alias
+        s.setConfig("PreferredAuthentications", methods)
+        s.setConfig("StrictHostKeyChecking", "ask")  // new hosts: accepted below; changed keys: refused
+        s.setConfig("MaxAuthTries", "1")
+        s.serverAliveInterval = 30_000
+        s.serverAliveCountMax = 3
+        s.userInfo = Asker(label)
+        s.connect(30_000)
+        return s
+    }
+
+    /** hopx needs an interactive session with its own terminal before it forwards anything. */
+    private fun openSetupConnection(gw: Session) {
+        val sh = gw.openChannel("shell") as ChannelShell
+        sh.setPty(true)
+        sh.setPtyType("xterm")
+        val fromRemote = sh.inputStream
+        val toRemote = sh.outputStream
+        sh.connect(15_000)
+        shell = sh
+        thread(isDaemon = true, name = "hopx-session") {
+            val buf = ByteArray(4096)
+            var recent = ""
+            while (true) {
+                val n = runCatching { fromRemote.read(buf) }.getOrDefault(-1)
+                if (n < 0) break
+                val text = String(buf, 0, n, Charsets.UTF_8)
+                log(text.trimEnd())
+                recent = (recent + text).takeLast(600)
+                if (YES_NO.containsMatchIn(recent)) {
+                    val question = recent.replace("\r", "").lines().filter { it.isNotBlank() }.takeLast(3)
+                    recent = ""
+                    val yes = prompter.confirm("PSI gateway", question.joinToString("\n"))
+                    runCatching { toRemote.write(if (yes) "y\n".toByteArray() else "n\n".toByteArray()); toRemote.flush() }
+                }
+            }
+        }
+    }
+
+    /** Reports when the gateway session ends (network loss, 12 h limit, other login). */
+    private fun watch() = thread(isDaemon = true, name = "hopx-watch") {
+        while (!stopping) {
+            Thread.sleep(2000)
+            val alive = gateway?.isConnected == true && shell?.isClosed == false && cluster?.isConnected == true
+            if (!alive && !stopping) {
+                disconnect(quiet = true)
+                setState(State.DISCONNECTED, "The connection ended. Only one hopx session per user is allowed, " +
+                        "and sessions end after 12 hours.")
+                break
+            }
+        }
+    }
+
+    private inner class Asker(private val label: String) : UserInfo, UIKeyboardInteractive {
+        private var password: String? = null
+
+        override fun promptKeyboardInteractive(
+            destination: String?, name: String?, instruction: String?,
+            prompt: Array<String>, echo: BooleanArray,
+        ): Array<String>? {
+            val answers = prompt.indices.map { i ->
+                val p = prompt[i].trim()
+                val hint = if (echo[i]) "\n\n(the MFA code from Microsoft Authenticator)" else ""
+                prompter.ask(label, p + hint, secret = !echo[i]) ?: return null
+            }
+            return answers.toTypedArray()
+        }
+
+        override fun promptPassword(message: String?): Boolean {
+            // the cluster is reached through a local forward: show its real name, not 127.0.0.1:port
+            val text = (message ?: "Password").replace(Regex("""@127\.0\.0\.1(:\d+)?"""), "@$label")
+            password = prompter.ask(label, text, secret = true)
+            return password != null
+        }
+
+        override fun getPassword(): String? = password
+        override fun promptPassphrase(message: String?) = false
+        override fun getPassphrase(): String? = null
+
+        override fun promptYesNo(message: String): Boolean = when {
+            "IDENTIFICATION HAS CHANGED" in message -> false  // possible attack: refuse
+            "authenticity of host" in message -> true  // first contact: remember the key
+            else -> prompter.confirm(label, message)
+        }
+
+        override fun showMessage(message: String?) {
+            if (!message.isNullOrBlank()) log(message)
+        }
+    }
+
+    companion object {
+        const val LOGIN_FAILED = "Login failed: wrong user name, password or MFA code."
+        private val YES_NO = Regex("""\((y|yes)\s*/\s*(n|no)\)|\[(y|yes)\s*/\s*(n|no)]""", RegexOption.IGNORE_CASE)
+
+        fun explain(e: Throwable): String {
+            val m = (e.message ?: e.toString())
+            return when {
+                e is TunnelException -> m
+                "Auth cancel" in m -> "Login cancelled."
+                "Auth fail" in m || "Too many authentication" in m -> LOGIN_FAILED
+                "HostKey has been changed" in m || "reject HostKey" in m ->
+                    "The server's identity changed. Contact PSI IT before connecting again."
+                "UnknownHost" in m || "UnknownHostException" in e.javaClass.name -> "Cannot find the gateway. Are you online?"
+                "timeout" in m.lowercase() -> "No answer from the gateway. Check your connection."
+                "Connection refused" in m -> "The gateway refused the connection."
+                "channel is not opened" in m || "open failed" in m ->
+                    "The gateway refused the connection to the cluster. Do you have access to it?"
+                "connection is closed by foreign host" in m -> "The gateway closed the connection."
+                "Connection reset" in m -> "The gateway closed the connection at once. It blocks addresses after " +
+                        "too many or failed logins; wait a while before trying again."
+                else -> m
+            }
+        }
+    }
+}

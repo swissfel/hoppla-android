@@ -1,0 +1,118 @@
+package ch.psi.hoppla.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import ch.psi.hoppla.core.State
+import ch.psi.hoppla.core.Tunnel
+import ch.psi.hoppla.core.TunnelConfig
+import ch.psi.hoppla.core.TunnelException
+import kotlin.concurrent.thread
+
+/** Keeps the tunnel alive while other apps / the PSI browser use it (foreground service). */
+class TunnelService : Service() {
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_DISCONNECT -> disconnect()
+            else -> connect()
+        }
+        return START_NOT_STICKY  // never reconnect by ourselves: the gateway limits logins
+    }
+
+    private fun connect() {
+        if (Hub.tunnel != null) return
+        goForeground("Connecting...")
+        val prefs = Settings(this)
+        val cfg = TunnelConfig(user = prefs.user, cluster = prefs.cluster,
+                               httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT)
+        val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log)
+        t.onState = { s, msg ->
+            Hub.update(s, msg)
+            if (s == State.CONNECTED) goForeground("Connected through ${cfg.cluster}")
+            if (s == State.DISCONNECTED) {
+                Hub.tunnel = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+        }
+        Hub.tunnel = t
+        thread(name = "hoppla-connect") {
+            try {
+                t.connect()
+            } catch (e: TunnelException) {
+                // state and message already reported through onState
+            } catch (e: Exception) {
+                Hub.log(e.toString())
+                Hub.tunnel = null
+                Hub.update(State.DISCONNECTED, Tunnel.explain(e))
+                stopSelf()
+            }
+        }
+    }
+
+    private fun disconnect() {
+        val t = Hub.tunnel
+        if (t == null) {
+            stopSelf()
+            return
+        }
+        thread { t.disconnect() }
+    }
+
+    private fun goForeground(text: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW))
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                                             PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1, Intent(this, TunnelService::class.java).setAction(ACTION_DISCONNECT),
+                                            PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setContentTitle("Hoppla")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Disconnect", stop).build())
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIFICATION_ID, n)
+        }
+    }
+
+    companion object {
+        private const val CHANNEL = "connection"
+        private const val NOTIFICATION_ID = 1
+        const val ACTION_CONNECT = "connect"
+        const val ACTION_DISCONNECT = "disconnect"
+
+        fun start(c: Context, action: String) {
+            val i = Intent(c, TunnelService::class.java).setAction(action)
+            if (action == ACTION_CONNECT) c.startForegroundService(i) else c.startService(i)
+        }
+    }
+}
+
+class Settings(c: Context) {
+    private val p = c.getSharedPreferences("hoppla", Context.MODE_PRIVATE)
+    var user: String
+        get() = p.getString("user", "") ?: ""
+        set(v) = p.edit().putString("user", v.trim()).apply()
+    var cluster: String
+        get() = p.getString("cluster", "ra.psi.ch") ?: "ra.psi.ch"
+        set(v) = p.edit().putString("cluster", v.trim().ifEmpty { "ra.psi.ch" }).apply()
+    var startPage: String
+        get() = p.getString("startPage", "https://www.psi.ch/") ?: "https://www.psi.ch/"
+        set(v) = p.edit().putString("startPage", v.trim()).apply()
+}

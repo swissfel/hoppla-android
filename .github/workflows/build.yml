@@ -1,0 +1,54 @@
+# Builds the APK on every push; a tag "vX.Y.Z" publishes it as a GitHub Release.
+# Signing key: repository secrets HOPPLA_KEYSTORE_B64 / HOPPLA_KEYSTORE_PASSWORD (otherwise debug-signed).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Simulated hopx (from the desktop project)
+        run: |
+          pip install paramiko
+          git clone --depth 1 https://github.com/swissfel/hoppla.git desktop
+          (cd desktop && python tools/fake_hopx.py > ../fake.log 2>&1 &)
+          sleep 3
+      - name: Core tests against the simulated hopx
+        run: ./gradlew :core:test -Dhoppla.fakeHop=127.0.0.1:2022 --console=plain
+      - name: Build APK
+        env:
+          HOPPLA_KEYSTORE_B64: ${{ secrets.HOPPLA_KEYSTORE_B64 }}
+          HOPPLA_KEYSTORE_PASSWORD: ${{ secrets.HOPPLA_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$HOPPLA_KEYSTORE_B64" ]; then
+            echo "$HOPPLA_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/hoppla.jks"
+            export HOPPLA_KEYSTORE="$RUNNER_TEMP/hoppla.jks"
+          fi
+          ./gradlew :app:assembleRelease --console=plain
+          cp app/build/outputs/apk/release/app-release.apk hoppla-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hoppla-android
+          path: hoppla-android.apk
+      - if: always()
+        run: cat fake.log || true
+      - if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" hoppla-android.apk --title "$GITHUB_REF_NAME (prototype)" --prerelease --generate-notes
