@@ -34,13 +34,13 @@ class TunnelService : Service() {
         goForeground("Connecting...")
         val prefs = Settings(this)
         val (gwHost, gwPort) = prefs.gateway.split(":").let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: 22) }
-        val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, cluster = prefs.cluster,
+        val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, hops = Tunnel.parseHops(prefs.cluster),
                                httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT)
         Tunnel.DEBUG = true  // prototype: detailed log
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log)
         t.onState = { s, msg ->
             Hub.update(s, msg)
-            if (s == State.CONNECTED) goForeground("Connected through ${cfg.cluster}")
+            if (s == State.CONNECTED) goForeground(msg.removeSuffix("."))
             if (s == State.DISCONNECTED) {
                 Hub.tunnel = null
                 stopForeground(STOP_FOREGROUND_REMOVE)

@@ -11,7 +11,7 @@ browse PSI-internal pages in a built-in **PSI browser**.
 
 ## Install
 
-1. On the phone, download [hoppla-android.apk](https://github.com/swissfel/hoppla-android/releases/latest/download/hoppla-android.apk).
+1. On the phone, download **hoppla-android.apk** from the [releases page](https://github.com/swissfel/hoppla-android/releases) (newest first; while the repository is private, log in to GitHub first).
 2. Open it. Android asks to allow installing apps from this source (your browser or file manager): allow it once.
 3. Open **Hoppla**, enter your PSI user name, tap **Connect**, and answer the login dialogs:
    PSI password, then approve the MFA request (or type the code), then your password for the cluster.
@@ -24,7 +24,8 @@ use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they
 
 Prototype. Working: login flow (also against the simulated hopx), the setup connection, cluster login
 through it, the in-app browser via HTTP proxy (CONNECT for https), SOCKS5 for other apps, pause between
-login attempts. Not yet: a system-wide "PSI only" VPN (so every app and the normal browser work),
+login attempts. Double hops (e.g. `beamline-gw, beamline-console` as hosts to hop through). Not yet: a system-wide
+"PSI only" VPN (so every app and the normal browser work),
 saved cluster SSH keys, settings for extra port forwards.
 
 ## Development

@@ -57,7 +57,7 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply { text = "Hop into PSI"; textSize = 22f })
             addView(label("PSI user name")); addView(user)
-            addView(label("Cluster you have access to")); addView(cluster)
+            addView(label("Hosts to hop through (e.g. ra.psi.ch, or: beamline-gw, beamline-console)")); addView(cluster)
             addView(label("Gateway")); addView(gateway)
             addView(status)
             addView(connect)

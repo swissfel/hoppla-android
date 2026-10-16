@@ -39,10 +39,10 @@ class SimulationTest {
         override fun confirm(title: String, question: String) = true
     }
 
-    private fun tunnel(password: String, dir: File): Pair<Tunnel, Answers> {
+    private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch")): Pair<Tunnel, Answers> {
         val (h, p) = fake.split(":")
         val a = Answers(password)
-        val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), cluster = "ra.psi.ch",
+        val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), hops = hops,
                                httpProxyPort = 18080, socksPort = 11080)
         return Tunnel(cfg, a, dir) { println("  log: $it") } to a
     }
@@ -76,6 +76,27 @@ class SimulationTest {
             t.disconnect()
         }
         assertEquals(State.DISCONNECTED, t.state)
+    }
+
+    @Test
+    fun c_doubleHop() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val (t, answers) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"))
+        t.connect()
+        try {
+            println("prompts: ${answers.asked}")
+            assertTrue(answers.asked.any { "beamline-gw" in it } && answers.asked.any { "beamline-console" in it })
+            val http = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 18080))
+            val page = URL("http://intranet.psi.ch/double").openConnection(http).getInputStream().readBytes().decodeToString()
+            println("via HTTP proxy on beamline-console: $page")
+            assertTrue("inside PSI" in page)
+            Thread.sleep(3000)
+            assertEquals(State.CONNECTED, t.state)
+        } finally {
+            t.disconnect()
+        }
     }
 
     @Test

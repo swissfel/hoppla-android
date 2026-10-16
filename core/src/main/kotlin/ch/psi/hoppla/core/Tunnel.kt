@@ -16,8 +16,9 @@ import kotlin.concurrent.thread
  * Same design as the desktop Hoppla:
  *  1. an interactive "setup connection" to hopx (shell with a pty, password + MFA) that stays open;
  *     hopx only lets tunnels through while it is open, and allows one per user
- *  2. a second SSH login to a cluster (Ra) through that connection
- *  3. proxies / forwards that open channels on the cluster connection
+ *  2. SSH logins hop by hop through that connection: a cluster (Ra), or a chain such as
+ *     beamline-gw -> beamline-console (each name is resolved on the host before it)
+ *  3. proxies / forwards that open channels on the last host's connection
  * hopx blocks addresses after failed or frequent logins, so: one attempt per connect,
  * never an automatic reconnect, and a pause between attempts (RateLimit).
  */
@@ -27,8 +28,8 @@ data class TunnelConfig(
     val user: String,
     val gateway: String = "hopx.psi.ch",
     val gatewayPort: Int = 22,
-    val cluster: String = "ra.psi.ch",
-    val clusterPort: Int = 22,
+    /** Hosts to hop through after the gateway ("host" or "host:port"); proxies run on the last one. */
+    val hops: List<String> = listOf("ra.psi.ch"),
     val httpProxyPort: Int = 8080,
     val socksPort: Int = 1080,
     val forwards: List<Forward> = emptyList(),
@@ -74,7 +75,9 @@ class Tunnel(
         setKnownHosts(kh.absolutePath)
     }
     private var gateway: Session? = null
-    private var cluster: Session? = null
+    private var cluster: Session? = null  // the last hop
+    private val hopSessions = mutableListOf<Session>()
+    private val route get() = cfg.hops.joinToString(" \u2192 ") { hostPort(it).first }
     private var shell: ChannelShell? = null
     private val servers = mutableListOf<ProxyServer>()
     @Volatile private var stopping = false
@@ -95,15 +98,21 @@ class Tunnel(
             rateLimit.success()
             openSetupConnection(gw)
             Thread.sleep(1500)  // let hopx open the way in before we use it
-            val local = gw.setPortForwardingL("127.0.0.1", 0, cfg.cluster, cfg.clusterPort)
-            setState(State.CONNECTING, "Logging in to ${cfg.cluster}...")
-            val cl = login("127.0.0.1", local, cfg.cluster, cfg.cluster,
-                           "publickey,keyboard-interactive,password")
+            require(cfg.hops.isNotEmpty()) { "No host to hop through." }
+            var prev = gw
+            for (hop in cfg.hops) {
+                val (host, port) = hostPort(hop)
+                val local = prev.setPortForwardingL("127.0.0.1", 0, host, port)
+                setState(State.CONNECTING, "Logging in to $host...")
+                prev = login("127.0.0.1", local, host, host, "publickey,keyboard-interactive,password")
+                hopSessions += prev
+            }
+            val cl = prev
             cluster = cl
             for (f in cfg.forwards) cl.setPortForwardingL("127.0.0.1", f.localPort, f.host, f.port)
             servers += HttpProxyServer(cfg.httpProxyPort, ::open, log).also { it.start() }
             servers += Socks5Server(cfg.socksPort, ::open, log).also { it.start() }
-            setState(State.CONNECTED, "Connected through ${cfg.cluster}.")
+            setState(State.CONNECTED, "Connected through $route.")
             watch()
         } catch (e: Exception) {
             log("error: $e")
@@ -119,7 +128,8 @@ class Tunnel(
         stopping = true
         servers.forEach { it.stop() }
         servers.clear()
-        runCatching { cluster?.disconnect() }
+        hopSessions.asReversed().forEach { runCatching { it.disconnect() } }
+        hopSessions.clear()
         runCatching { shell?.disconnect() }
         runCatching { gateway?.disconnect() }
         cluster = null; shell = null; gateway = null
@@ -193,7 +203,7 @@ class Tunnel(
             Thread.sleep(2000)
             val gw = gateway?.isConnected == true
             val sh = shell?.isClosed == false
-            val cl = cluster?.isConnected == true
+            val cl = cluster != null && hopSessions.all { it.isConnected }
             if (!(gw && sh && cl) && !stopping) {
                 log("connection check: gateway=$gw setup-session=$sh cluster=$cl")
                 disconnect(quiet = true)
@@ -243,6 +253,18 @@ class Tunnel(
 
     companion object {
         @JvmStatic var DEBUG = false
+
+        /** "host" or "host:port" -> (host, port) */
+        fun hostPort(s: String, default: Int = 22): Pair<String, Int> {
+            val t = s.trim()
+            val i = t.lastIndexOf(':')
+            return if (i > 0 && t.substring(i + 1).toIntOrNull() != null) t.substring(0, i) to t.substring(i + 1).toInt()
+                   else t to default
+        }
+
+        /** "beamline-gw, beamline-console" or "beamline-gw -> beamline-console" -> list of hops */
+        fun parseHops(s: String): List<String> =
+            s.split(",", "->", "\u2192", " ").map { it.trim() }.filter { it.isNotEmpty() }
         const val LOGIN_FAILED = "Login failed: wrong user name, password or MFA code."
         private val YES_NO = Regex("""\((y|yes)\s*/\s*(n|no)\)|\[(y|yes)\s*/\s*(n|no)]""", RegexOption.IGNORE_CASE)
 
