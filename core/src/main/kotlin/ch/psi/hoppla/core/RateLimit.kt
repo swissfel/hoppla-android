@@ -3,7 +3,10 @@ package ch.psi.hoppla.core
 import java.io.File
 import java.util.Properties
 
-/** Pause between gateway logins, growing after failures (hopx blocks addresses otherwise). */
+/**
+ * Pause between gateway logins, growing after failed connects (hopx blocks addresses otherwise).
+ * Each connect already allows MAX_TRIES password attempts, so a failed connect means repeated mistakes.
+ */
 class RateLimit(private val file: File) {
     private val props = Properties().apply { if (file.exists()) file.inputStream().use { load(it) } }
 
@@ -31,7 +34,7 @@ class RateLimit(private val file: File) {
 
     companion object {
         const val MIN_INTERVAL = 30
-        const val FAILURE_PAUSE = 120
+        const val FAILURE_PAUSE = 60
         const val MAX_PAUSE = 600
 
         fun message(seconds: Int) =

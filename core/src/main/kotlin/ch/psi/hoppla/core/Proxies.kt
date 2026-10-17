@@ -16,7 +16,9 @@ abstract class ProxyServer(private val port: Int, private val name: String, prot
 
     fun start() {
         // only this device; explicitly IPv4, Android's getLoopbackAddress() is ::1 (clients use 127.0.0.1)
-        val s = ServerSocket(port, 50, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+        val s = ServerSocket()
+        s.reuseAddress = true  // reconnect right after a disconnect, even with old connections in TIME_WAIT
+        s.bind(java.net.InetSocketAddress(InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)), port), 50)
         server = s
         thread(isDaemon = true, name = name) {
             while (!s.isClosed) {

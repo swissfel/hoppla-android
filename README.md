@@ -15,6 +15,10 @@ browse PSI-internal pages in a built-in **PSI browser**.
 2. Open it. Android asks to allow installing apps from this source (your browser or file manager): allow it once.
 3. Open **Hoppla**, enter your PSI user name, tap **Connect**, and answer the login dialogs:
    PSI password, then approve the MFA request (or type the code), then your password for the cluster.
+   Typos are fine: each login allows 3 tries. Tick **Remember password on this phone** to skip the
+   password next time (stored encrypted with the Android Keystore; *Forget saved passwords* removes them).
+   MFA codes are never stored. After a failed login, *Connect* shows a short countdown, because hopx
+   blocks addresses that log in too often.
 4. When it shows **Connected**, tap **Open PSI browser**.
 
 While connected, a notification keeps the connection alive (with a *Disconnect* button). Other apps can
