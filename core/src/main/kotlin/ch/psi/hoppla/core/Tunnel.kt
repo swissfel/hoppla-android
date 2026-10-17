@@ -37,8 +37,24 @@ data class TunnelConfig(
 
 /** How the tunnel asks the person in front of the screen. Return null to cancel. */
 interface Prompter {
-    fun ask(title: String, prompt: String, secret: Boolean): String?
+    /** [offerRemember]: show a "remember password" option; the answer says whether it was ticked. */
+    fun ask(title: String, prompt: String, secret: Boolean, offerRemember: Boolean = false): Answer?
     fun confirm(title: String, question: String): Boolean
+}
+
+data class Answer(val text: String, val remember: Boolean = false)
+
+/** Where remembered passwords live (Android: encrypted with the Android Keystore). */
+interface PasswordStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+    fun remove(key: String)
+}
+
+object NoPasswordStore : PasswordStore {
+    override fun get(key: String): String? = null
+    override fun put(key: String, value: String) {}
+    override fun remove(key: String) {}
 }
 
 enum class State { DISCONNECTED, CONNECTING, CONNECTED }
@@ -55,6 +71,7 @@ class Tunnel(
     private val prompter: Prompter,
     private val dataDir: File,
     private val log: (String) -> Unit = {},
+    private val passwords: PasswordStore = NoPasswordStore,
 ) {
     @Volatile var state = State.DISCONNECTED
         private set
@@ -161,11 +178,13 @@ class Tunnel(
         if (alias != null) s.hostKeyAlias = alias
         s.setConfig("PreferredAuthentications", methods)
         s.setConfig("StrictHostKeyChecking", "ask")  // new hosts: accepted below; changed keys: refused
-        s.setConfig("MaxAuthTries", "1")
+        s.setConfig("MaxAuthTries", MAX_TRIES.toString())  // a few tries for typos, then stop (lockout)
         s.serverAliveInterval = 30_000
         s.serverAliveCountMax = 3
-        s.userInfo = Asker(label)
+        val asker = Asker(label, "${cfg.user}@$label")
+        s.userInfo = asker
         s.connect(30_000)
+        asker.loggedIn()
         return s
     }
 
@@ -214,8 +233,40 @@ class Tunnel(
         }
     }
 
-    private inner class Asker(private val label: String) : UserInfo, UIKeyboardInteractive {
+    private inner class Asker(private val label: String, private val key: String) : UserInfo, UIKeyboardInteractive {
         private var password: String? = null
+        private var asks = 0  // password prompts so far in this login
+        private var codeAsks = 0  // MFA code prompts so far
+        private var usedSaved = false
+        private var typed: Answer? = null
+
+        /** First prompt: the remembered password, if any; then ask, saying which try it is. */
+        private fun askPassword(prompt: String): String? {
+            asks++
+            if (asks == 1) {
+                passwords.get(key)?.let {
+                    usedSaved = true
+                    log("Using the saved password for $label.")
+                    return it
+                }
+            }
+            if (usedSaved && asks == 2) {
+                passwords.remove(key)  // changed password: forget the old one
+                log("The saved password for $label did not work and was removed.")
+            }
+            val again = if (asks > 1) "Login failed, please try again (attempt $asks of $MAX_TRIES).\n\n" else ""
+            val answer = prompter.ask(label, again + prompt, secret = true, offerRemember = true) ?: return null
+            typed = answer
+            return answer.text
+        }
+
+        fun loggedIn() {
+            val t = typed ?: return
+            if (t.remember) {
+                passwords.put(key, t.text)
+                log("Password for $label saved on this device.")
+            }
+        }
 
         override fun promptKeyboardInteractive(
             destination: String?, name: String?, instruction: String?,
@@ -223,8 +274,15 @@ class Tunnel(
         ): Array<String>? {
             val answers = prompt.indices.map { i ->
                 val p = prompt[i].trim()
-                val hint = if (echo[i]) "\n\n(the MFA code from Microsoft Authenticator)" else ""
-                prompter.ask(label, p + hint, secret = !echo[i]) ?: return null
+                // some servers do not mark the password as secret: decide by the text as well
+                if (!echo[i] || isPasswordPrompt(p)) {
+                    askPassword(p) ?: return null
+                } else {
+                    codeAsks++
+                    val again = if (codeAsks > 1) "Login failed, please try again.\n\n" else ""
+                    prompter.ask(label, again + p + "\n\n(the MFA code from Microsoft Authenticator)", secret = false)
+                        ?.text ?: return null
+                }
             }
             return answers.toTypedArray()
         }
@@ -232,7 +290,7 @@ class Tunnel(
         override fun promptPassword(message: String?): Boolean {
             // the cluster is reached through a local forward: show its real name, not 127.0.0.1:port
             val text = (message ?: "Password").replace(Regex("""@127\.0\.0\.1(:\d+)?"""), "@$label")
-            password = prompter.ask(label, text, secret = true)
+            password = askPassword(text)
             return password != null
         }
 
@@ -253,6 +311,10 @@ class Tunnel(
 
     companion object {
         @JvmStatic var DEBUG = false
+        const val MAX_TRIES = 3
+
+        fun isPasswordPrompt(p: String) =
+            listOf("password", "passwort", "kennwort", "mot de passe", "passphrase").any { it in p.lowercase() }
 
         /** "host" or "host:port" -> (host, port) */
         fun hostPort(s: String, default: Int = 22): Pair<String, Int> {

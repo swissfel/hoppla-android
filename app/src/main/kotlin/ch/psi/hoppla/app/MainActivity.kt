@@ -26,6 +26,11 @@ class MainActivity : Activity() {
     private lateinit var browse: Button
     private lateinit var log: TextView
     private val refresh: () -> Unit = { render() }
+    private lateinit var forget: Button
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() { render(); ticker.postDelayed(this, 1000) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +56,13 @@ class MainActivity : Activity() {
             }
         }
         log = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 11f; setTextIsSelectable(true) }
+        forget = Button(this).apply {
+            setOnClickListener {
+                SecretStore(this@MainActivity).clear()
+                Hub.log("Saved passwords removed from this phone.")
+                render()
+            }
+        }
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -71,6 +83,7 @@ class MainActivity : Activity() {
                        "to the cluster. Wrong or frequent logins make the gateway block your address for a while."
                 setTextColor(Color.GRAY)
             })
+            addView(forget)
             addView(label("Log"))
             addView(log)
         }
@@ -82,11 +95,12 @@ class MainActivity : Activity() {
         super.onResume()
         Hub.setVisible(this)
         Hub.listen(refresh)
-        render()
+        ticker.post(tick)  // also counts down the pause between logins
     }
 
     override fun onPause() {
         Hub.unlisten(refresh)
+        ticker.removeCallbacks(tick)
         Hub.setVisible(null)
         saveFields()
         super.onPause()
@@ -124,7 +138,16 @@ class MainActivity : Activity() {
             State.CONNECTING -> Color.rgb(220, 130, 0)
             State.DISCONNECTED -> Color.DKGRAY
         })
-        connect.text = if (s == State.DISCONNECTED) "Connect" else "Disconnect"
+        val wait = if (s == State.DISCONNECTED) ch.psi.hoppla.core.RateLimit(java.io.File(filesDir, "ratelimit.properties")).waitSeconds() else 0
+        connect.text = when {
+            s != State.DISCONNECTED -> "Disconnect"
+            wait > 0 -> "Connect (wait ${wait / 60}:${"%02d".format(wait % 60)})"
+            else -> "Connect"
+        }
+        connect.isEnabled = wait == 0
+        val saved = SecretStore(this).count()
+        forget.text = "Forget saved passwords ($saved)"
+        forget.visibility = if (saved > 0) View.VISIBLE else View.GONE
         browse.visibility = if (s == State.CONNECTED) View.VISIBLE else View.GONE
         user.isEnabled = s == State.DISCONNECTED
         cluster.isEnabled = s == State.DISCONNECTED

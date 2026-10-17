@@ -30,21 +30,32 @@ class SimulationTest {
         return runCatching { Socket().use { it.connect(InetSocketAddress(h, p.toInt()), 1000) } }.isSuccess
     }
 
-    private class Answers(val password: String) : Prompter {
+    private class Answers(val password: String, val passwords: List<String> = emptyList(), val remember: Boolean = false) : Prompter {
         val asked = mutableListOf<String>()
-        override fun ask(title: String, prompt: String, secret: Boolean): String {
+        val secretFlags = mutableListOf<Boolean>()
+        private var n = 0
+        override fun ask(title: String, prompt: String, secret: Boolean, offerRemember: Boolean): Answer {
             asked += "$title: ${prompt.lines().first()}"
-            return if (prompt.contains("assword")) password else "123456"
+            if (!prompt.contains("assword")) return Answer("123456")
+            secretFlags += secret
+            return Answer(passwords.getOrElse(n++) { password }, remember)
         }
         override fun confirm(title: String, question: String) = true
     }
 
-    private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch")): Pair<Tunnel, Answers> {
+    private class MemoryStore : PasswordStore {
+        val map = mutableMapOf<String, String>()
+        override fun get(key: String) = map[key]
+        override fun put(key: String, value: String) { map[key] = value }
+        override fun remove(key: String) { map.remove(key) }
+    }
+
+    private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch"),
+                       a: Answers = Answers(password), store: PasswordStore = NoPasswordStore): Pair<Tunnel, Answers> {
         val (h, p) = fake.split(":")
-        val a = Answers(password)
         val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), hops = hops,
                                httpProxyPort = 18080, socksPort = 11080)
-        return Tunnel(cfg, a, dir) { println("  log: $it") } to a
+        return Tunnel(cfg, a, dir, { println("  log: $it") }, store) to a
     }
 
     @Test
@@ -100,7 +111,51 @@ class SimulationTest {
     }
 
     @Test
-    fun b_wrongPasswordCostsOneAttemptAndStartsPause() {
+    fun d_typoThenCorrectPassword() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val a = Answers("secret", passwords = listOf("secre", "secret"))  // a typo first
+        val (t, _) = tunnel("secret", dir, a = a)
+        t.connect()
+        try {
+            println("prompts: ${a.asked}")
+            assertEquals(State.CONNECTED, t.state)
+            assertTrue(a.secretFlags.all { it }, "every password prompt must be hidden")
+        } finally {
+            t.disconnect()
+        }
+    }
+
+    @Test
+    fun e_rememberedPasswordIsUsedAndRemovedWhenWrong() {
+        assumeTrue("fake hopx not running", reachable())
+        val store = MemoryStore()
+        Thread.sleep(6000)
+        val first = Answers("secret", remember = true)
+        val (t1, _) = tunnel("secret", Files.createTempDirectory("h").toFile(), a = first, store = store)
+        t1.connect(); t1.disconnect()
+        assertEquals(setOf("tester@PSI gateway (127.0.0.1)", "tester@ra.psi.ch"), store.map.keys)
+
+        Thread.sleep(6000)
+        val second = Answers("secret")
+        val (t2, _) = tunnel("secret", Files.createTempDirectory("h").toFile(), a = second, store = store)
+        t2.connect(); t2.disconnect()
+        println("prompts with saved passwords: ${second.asked}")
+        assertTrue(second.asked.none { "Password" in it }, "saved passwords: no password dialogs")
+
+        store.map["tester@ra.psi.ch"] = "outdated"
+        Thread.sleep(6000)
+        val third = Answers("secret")
+        val (t3, _) = tunnel("secret", Files.createTempDirectory("h").toFile(), a = third, store = store)
+        t3.connect(); t3.disconnect()
+        println("prompts after the Ra password changed: ${third.asked}")
+        assertEquals(1, third.asked.count { "ra.psi.ch" in it })  // asked once, after the saved one failed
+        assertEquals(null, store.map["tester@ra.psi.ch"])  // not ticked "remember" this time: forgotten
+    }
+
+    @Test
+    fun z_threeWrongPasswordsEndTheAttemptAndStartThePause() {
         assumeTrue("fake hopx not running", reachable())
         Thread.sleep(6000)  // the fake hopx limits login frequency too
         val dir = Files.createTempDirectory("hoppla-android").toFile()
@@ -112,13 +167,25 @@ class SimulationTest {
             println("message: ${e.message}")
             assertEquals(Tunnel.LOGIN_FAILED, e.message)
         }
-        assertEquals(1, answers.asked.count { "Password" in it })
-        assertTrue(t.rateLimit.waitSeconds() > 100)
+        println("prompts: ${answers.asked}")
+        assertEquals(Tunnel.MAX_TRIES, answers.secretFlags.size)  // three password dialogs, then stop
+        assertTrue(answers.asked.any { "attempt 3 of 3" in it })
+        assertTrue(t.rateLimit.waitSeconds() > 60)
         try {
             t.connect()
             fail("cooldown should block")
         } catch (e: TunnelException) {
             assertTrue("Please wait" in e.message!!)
         }
+    }
+}
+
+class PromptTest {
+    @Test
+    fun passwordPromptsAreRecognizedByText() {
+        for (p in listOf("Password:", "(someone@hopx.psi.ch) Password: ", "Passwort:", "Enter passphrase"))
+            assertTrue(Tunnel.isPasswordPrompt(p), p)
+        for (p in listOf("Verification code:", "Enter MFA code", "OTP:"))
+            assertTrue(!Tunnel.isPasswordPrompt(p), p)
     }
 }

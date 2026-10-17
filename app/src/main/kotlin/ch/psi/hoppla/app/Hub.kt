@@ -9,6 +9,8 @@ import android.text.InputType
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.CheckBox
+import ch.psi.hoppla.core.Answer
 import ch.psi.hoppla.core.Prompter
 import ch.psi.hoppla.core.State
 import ch.psi.hoppla.core.Tunnel
@@ -58,27 +60,39 @@ object Hub {
 
     /** Asks in a dialog on whatever Hoppla screen is visible; blocks the calling (tunnel) thread. */
     val prompter = object : Prompter {
-        override fun ask(title: String, prompt: String, secret: Boolean): String? = onScreen { a, done ->
-            val input = EditText(a).apply {
-                inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                            else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                isSingleLine = true
+        override fun ask(title: String, prompt: String, secret: Boolean, offerRemember: Boolean): Answer? =
+            onScreen { a, done ->
+                val input = EditText(a).apply {
+                    // single line FIRST: setting it afterwards replaces the hiding of a password with plain text
+                    isSingleLine = true
+                    // secret: hidden while typing, no suggestions, not kept by the keyboard
+                    inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                                else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    if (secret) transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+                }
+                val remember = CheckBox(a).apply { text = "Remember password on this phone"; isChecked = true }
+                val box = LinearLayout(a).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(a, 20), dp(a, 8), dp(a, 20), 0)
+                    addView(TextView(a).apply { text = prompt })
+                    addView(input)
+                    if (secret && offerRemember) addView(remember)
+                }
+                val dialog = AlertDialog.Builder(a)
+                    .setTitle(title)
+                    .setView(box)
+                    .setCancelable(false)
+                    .setPositiveButton("OK") { _, _ ->
+                        done(Answer(input.text.toString(), secret && offerRemember && remember.isChecked))
+                    }
+                    .setNegativeButton("Cancel") { _, _ -> done(null) }
+                    .create()
+                // the cursor goes into this field, with the keyboard open (not into a field behind the dialog)
+                dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+                a.currentFocus?.clearFocus()
+                dialog.show()
+                input.requestFocus()
             }
-            val box = LinearLayout(a).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(a, 20), dp(a, 8), dp(a, 20), 0)
-                addView(TextView(a).apply { text = prompt })
-                addView(input)
-            }
-            AlertDialog.Builder(a)
-                .setTitle(title)
-                .setView(box)
-                .setCancelable(false)
-                .setPositiveButton("OK") { _, _ -> done(input.text.toString()) }
-                .setNegativeButton("Cancel") { _, _ -> done(null) }
-                .show()
-            input.requestFocus()
-        }
 
         override fun confirm(title: String, question: String): Boolean = onScreen<String> { a, done ->
             AlertDialog.Builder(a)
