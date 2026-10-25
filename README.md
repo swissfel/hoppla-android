@@ -19,7 +19,16 @@ browse PSI-internal pages in a built-in **PSI browser**.
    password next time (stored encrypted with the Android Keystore; *Forget saved passwords* removes them).
    MFA codes are never stored. After a failed login, *Connect* shows a short countdown, because hopx
    blocks addresses that log in too often.
-4. When it shows **Connected**, tap **Open PSI browser**.
+4. When it shows **Connected**, tap **Open PSI browser**, or switch on **Use in all browsers** to open
+   PSI pages in Chrome, Edge and other browsers (Android 10+; only PSI addresses go through the tunnel;
+   Android asks once to allow Hoppla as a VPN).
+
+**Home screen:** *Add launcher* puts icons on your home screen: *connect*, the *PSI browser*, or a single
+page (e.g. a Jupyter address) in the PSI browser or in your own browser. Tapping one logs in first if needed.
+Long-press the Hoppla icon for quick actions.
+
+If a page does not load, the PSI browser says why. A page that is "not available" may not exist under that
+name inside PSI, or the service may be off; for internal certificates it asks whether to continue.
 
 While connected, a notification keeps the connection alive (with a *Disconnect* button). Other apps can
 use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they offer proxy settings.
@@ -28,9 +37,9 @@ use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they
 
 Prototype. Working: login flow (also against the simulated hopx), the setup connection, cluster login
 through it, the in-app browser via HTTP proxy (CONNECT for https), SOCKS5 for other apps, pause between
-login attempts. Double hops (e.g. `beamline-gw, beamline-console` as hosts to hop through). Not yet: a system-wide
-"PSI only" VPN (so every app and the normal browser work),
-saved cluster SSH keys, settings for extra port forwards.
+login attempts, remembered passwords, 3 tries per login, home-screen launchers, and "Use in all browsers"
+(Android 10+). Not yet: Firefox (it ignores Android's proxy setting), saved cluster SSH keys, settings for
+extra port forwards.
 
 ## Development
 

@@ -1,18 +1,28 @@
 package ch.psi.hoppla.app
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import ch.psi.hoppla.core.State
 
 class MainActivity : Activity() {
@@ -24,13 +34,18 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var connect: Button
     private lateinit var browse: Button
+    private lateinit var allBrowsers: CheckBox
     private lateinit var log: TextView
-    private val refresh: () -> Unit = { render() }
     private lateinit var forget: Button
+    private val refresh: () -> Unit = { render() }
     private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() { render(); ticker.postDelayed(this, 1000) }
     }
+
+    /** What a home-screen launcher asked for; done as soon as the connection is up. */
+    private var pending: Intent? = null
+    private var pendingStartedLogin = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,19 +56,26 @@ class MainActivity : Activity() {
             setText(value); this.hint = hint; isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
+        fun note(t: String) = TextView(this).apply { text = t; setTextColor(Color.GRAY); setPadding(0, pad / 4, 0, 0) }
 
         user = field(settings.user, "your PSI user name")
         cluster = field(settings.cluster, "ra.psi.ch")
         gateway = field(settings.gateway, "hopx.psi.ch")
-        startPage = field(settings.startPage, "https://...").apply { inputType = InputType.TYPE_TEXT_VARIATION_URI }
+        startPage = field(settings.startPage, "https://...").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
         status = TextView(this).apply { textSize = 18f; setTypeface(typeface, Typeface.BOLD); setPadding(0, pad, 0, pad / 2) }
         connect = Button(this).apply { setOnClickListener { onConnect() } }
         browse = Button(this).apply {
             text = "Open PSI browser"
-            setOnClickListener {
-                saveFields()
-                startActivity(Intent(this@MainActivity, BrowserActivity::class.java).putExtra("url", settings.startPage))
-            }
+            setOnClickListener { saveFields(); openPsiBrowser(settings.startPage) }
+        }
+        allBrowsers = CheckBox(this).apply {
+            text = "Use in all browsers (Chrome, Edge, ...)"
+            isChecked = settings.allBrowsers && ProxyVpnService.supported()
+            isEnabled = ProxyVpnService.supported()
+            setOnClickListener { onAllBrowsers(isChecked) }
         }
         log = TextView(this).apply { typeface = Typeface.MONOSPACE; textSize = 11f; setTextIsSelectable(true) }
         forget = Button(this).apply {
@@ -69,12 +91,22 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply { text = "Hop into PSI"; textSize = 22f })
             addView(label("PSI user name")); addView(user)
-            addView(label("Hosts to hop through (e.g. ra.psi.ch, or: beamline-gw, beamline-console)")); addView(cluster)
+            addView(label("Cluster you have access to")); addView(cluster)
+            addView(note("Usually ra.psi.ch. Ask your PSI contact if you use another cluster."))
             addView(label("Gateway")); addView(gateway)
             addView(status)
             addView(connect)
             addView(label("Start page of the PSI browser")); addView(startPage)
             addView(browse)
+            addView(allBrowsers)
+            addView(note(if (ProxyVpnService.supported())
+                "While connected, Chrome and other browsers open PSI addresses through the tunnel; " +
+                "everything else goes directly."
+                else "Needs Android 10 or newer."))
+            addView(label("Home screen"))
+            addView(Button(context).apply { text = "Add launcher: connect"; setOnClickListener { pinConnect() } })
+            addView(Button(context).apply { text = "Add launcher: PSI browser"; setOnClickListener { pinBrowser() } })
+            addView(Button(context).apply { text = "Add launcher for a page ..."; setOnClickListener { pinPage() } })
             addView(TextView(context).apply {
                 setPadding(0, pad, 0, 0)
                 text = "While connected, other apps can use the HTTP proxy 127.0.0.1:${Hub.HTTP_PROXY_PORT} " +
@@ -89,6 +121,13 @@ class MainActivity : Activity() {
         }
         setContentView(ScrollView(this).apply { addView(col) })
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        updateQuickActions()
+        handleLauncher(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLauncher(intent)
     }
 
     override fun onResume() {
@@ -113,21 +152,182 @@ class MainActivity : Activity() {
         settings.startPage = startPage.text.toString()
     }
 
-    private fun onConnect() {
+    private fun startLogin(): Boolean {
         saveFields()
-        if (Hub.state == State.DISCONNECTED) {
-            if (settings.user.isEmpty()) {
-                user.error = "Enter your PSI user name"
-                return
+        if (settings.user.isEmpty()) {
+            user.error = "Enter your PSI user name"
+            return false
+        }
+        TunnelService.start(this, TunnelService.ACTION_CONNECT)
+        return true
+    }
+
+    private fun onConnect() {
+        if (Hub.state == State.DISCONNECTED) startLogin()
+        else TunnelService.start(this, TunnelService.ACTION_DISCONNECT)
+    }
+
+    private fun openPsiBrowser(url: String) {
+        startActivity(Intent(this, BrowserActivity::class.java).putExtra("url", BrowserActivity.normalize(url)))
+    }
+
+    // ---------------------------------------------------------------- all browsers
+
+    private fun onAllBrowsers(on: Boolean) {
+        if (!on) {
+            settings.allBrowsers = false
+            ProxyVpnService.stop(this)
+            return
+        }
+        allBrowsers.isChecked = false  // only after the explanation and Android's permission
+        AlertDialog.Builder(this)
+            .setTitle("Use in all browsers?")
+            .setMessage("While Hoppla is connected, Chrome, Edge and other apps that follow Android's proxy " +
+                "setting open PSI addresses (*.psi.ch, short host names, 129.129.*) through the tunnel. " +
+                "Everything else goes directly, as before.\n\n" +
+                "Pros\n • PSI pages in your usual browser, with its bookmarks and passwords.\n\n" +
+                "Cons\n • Android shows Hoppla as a VPN (key symbol) while connected, and asks once for " +
+                "permission with its standard text for all VPN apps (\"...allows it to monitor network " +
+                "traffic\"). Hoppla does not route or read your other traffic.\n" +
+                " • Only one VPN app can be active; another VPN app is switched off meanwhile.\n" +
+                " • Apps that ignore the proxy setting (and Firefox) are not covered.\n\n" +
+                "Turn it on?")
+            .setPositiveButton("Yes") { _, _ ->
+                val ask = VpnService.prepare(this)
+                if (ask != null) startActivityForResult(ask, REQ_VPN) else enableAllBrowsers()
             }
-            TunnelService.start(this, TunnelService.ACTION_CONNECT)
-        } else {
-            TunnelService.start(this, TunnelService.ACTION_DISCONNECT)
+            .setNegativeButton("No", null)
+            .show()
+    }
+
+    @Deprecated("simple and sufficient here")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) enableAllBrowsers()
+            else Toast.makeText(this, "Android did not allow it, so it stays off.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun enableAllBrowsers() {
+        settings.allBrowsers = true
+        allBrowsers.isChecked = true
+        if (Hub.state == State.CONNECTED) ProxyVpnService.start(this)
+    }
+
+    // ---------------------------------------------------------------- launchers
+
+    private fun launcherIntent(target: String, url: String = "") =
+        Intent(this, MainActivity::class.java).setAction(ACTION_LAUNCH)
+            .putExtra("target", target).putExtra("url", url)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+    private fun pin(id: String, label: String, intent: Intent) {
+        val sm = getSystemService(ShortcutManager::class.java)
+        if (sm == null || !sm.isRequestPinShortcutSupported) {
+            Toast.makeText(this, "Your home screen does not support adding launchers.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val info = ShortcutInfo.Builder(this, id)
+            .setShortLabel(label.take(25))
+            .setLongLabel(label)
+            .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+            .setIntent(intent)
+            .build()
+        sm.requestPinShortcut(info, null)  // Android shows its own "Add to home screen" confirmation
+    }
+
+    private fun pinConnect() = pin("connect", "Hoppla connect", launcherIntent("connect"))
+
+    private fun pinBrowser() {
+        saveFields()
+        pin("browser", "PSI browser", launcherIntent("browser", settings.startPage))
+    }
+
+    private fun pinPage() {
+        val pad = Hub.dp(this, 20)
+        val name = EditText(this).apply { hint = "name, e.g. Jupyter"; isSingleLine = true }
+        val url = EditText(this).apply {
+            hint = "address, e.g. https://jupytera.psi.ch"; isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
+                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val inPsi = RadioButton(this).apply { text = "in the PSI browser"; id = View.generateViewId(); isChecked = true }
+        val inOwn = RadioButton(this).apply {
+            text = "in your browser (needs 'Use in all browsers')"; id = View.generateViewId()
+            isEnabled = ProxyVpnService.supported()
+        }
+        val where = RadioGroup(this).apply { addView(inPsi); addView(inOwn) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+            addView(name); addView(url); addView(where)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Launcher for a page")
+            .setView(box)
+            .setPositiveButton("Add") { _, _ ->
+                val address = url.text.toString().trim()
+                if (address.isEmpty()) return@setPositiveButton
+                val label = name.text.toString().trim().ifEmpty { Uri.parse(BrowserActivity.normalize(address)).host ?: address }
+                val external = inOwn.isChecked
+                if (external && !settings.allBrowsers) {
+                    Toast.makeText(this, "Also switch on 'Use in all browsers', otherwise your browser " +
+                                         "cannot reach PSI pages.", Toast.LENGTH_LONG).show()
+                }
+                pin("page-" + address.hashCode(), label,
+                    launcherIntent(if (external) "external" else "browser", BrowserActivity.normalize(address)))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Long-press on the Hoppla icon. */
+    private fun updateQuickActions() {
+        val sm = getSystemService(ShortcutManager::class.java) ?: return
+        fun quick(id: String, label: String, intent: Intent) = ShortcutInfo.Builder(this, id)
+            .setShortLabel(label).setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher)).setIntent(intent).build()
+        runCatching {
+            sm.dynamicShortcuts = listOf(quick("q-connect", "Connect", launcherIntent("connect")),
+                                         quick("q-browser", "PSI browser", launcherIntent("browser", settings.startPage)))
+        }
+    }
+
+    private fun handleLauncher(intent: Intent?) {
+        if (intent?.action != ACTION_LAUNCH) return
+        setIntent(Intent(this, MainActivity::class.java))  // do it once, not again after rotating the screen
+        pending = intent
+        pendingStartedLogin = false
+        when (Hub.state) {
+            State.CONNECTED -> runPending()
+            State.CONNECTING -> {}  // runs when connected
+            State.DISCONNECTED -> pendingStartedLogin = startLogin()
+        }
+    }
+
+    private fun runPending() {
+        val p = pending ?: return
+        pending = null
+        val url = p.getStringExtra("url").orEmpty()
+        when (p.getStringExtra("target")) {
+            "browser" -> openPsiBrowser(url.ifEmpty { settings.startPage })
+            "external" -> ticker.postDelayed({  // give Android a moment to apply the proxy rules
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
+            }, 1500)
+            else -> Toast.makeText(this, "Connected.", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun render() {
         val s = Hub.state
+        if (pending != null) {
+            if (s == State.CONNECTED) runPending()
+            else if (s == State.DISCONNECTED && pendingStartedLogin && Hub.message.isNotEmpty() &&
+                     !Hub.message.startsWith("Connecting")) {
+                pending = null  // the login failed or was cancelled: the message says why
+            }
+        }
         status.text = when (s) {
             State.CONNECTED -> "● Connected"
             State.CONNECTING -> "◔ Logging in..."
@@ -153,5 +353,10 @@ class MainActivity : Activity() {
         cluster.isEnabled = s == State.DISCONNECTED
         gateway.isEnabled = s == State.DISCONNECTED
         log.text = Hub.logText()
+    }
+
+    companion object {
+        const val ACTION_LAUNCH = "ch.psi.hoppla.LAUNCH"
+        private const val REQ_VPN = 7
     }
 }

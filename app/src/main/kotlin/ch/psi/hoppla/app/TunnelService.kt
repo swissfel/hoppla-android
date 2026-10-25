@@ -40,8 +40,12 @@ class TunnelService : Service() {
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
         t.onState = { s, msg ->
             Hub.update(s, msg)
-            if (s == State.CONNECTED) goForeground(msg.removeSuffix("."))
+            if (s == State.CONNECTED) {
+                goForeground(msg.removeSuffix("."))
+                if (prefs.allBrowsers) ProxyVpnService.start(this)  // Chrome & co. use the tunnel for PSI
+            }
             if (s == State.DISCONNECTED) {
+                ProxyVpnService.stop(this)
                 Hub.tunnel = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -117,6 +121,9 @@ class Settings(c: Context) {
     var cluster: String
         get() = p.getString("cluster", "ra.psi.ch") ?: "ra.psi.ch"
         set(v) = p.edit().putString("cluster", v.trim().ifEmpty { "ra.psi.ch" }).apply()
+    var allBrowsers: Boolean  // "Use in all browsers" (system proxy through a VPN, Android 10+)
+        get() = p.getBoolean("allBrowsers", false)
+        set(v) = p.edit().putBoolean("allBrowsers", v).apply()
     var startPage: String
         get() = p.getString("startPage", "https://www.psi.ch/") ?: "https://www.psi.ch/"
         set(v) = p.edit().putString("startPage", v.trim()).apply()
