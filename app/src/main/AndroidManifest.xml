@@ -31,6 +31,15 @@
             android:exported="false" />
 
         <service
+            android:name=".ProxyVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name=".TunnelService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
