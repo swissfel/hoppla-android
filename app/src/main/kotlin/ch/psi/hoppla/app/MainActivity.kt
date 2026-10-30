@@ -24,12 +24,14 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import ch.psi.hoppla.core.State
+import ch.psi.hoppla.core.Tunnel
 
 class MainActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var user: EditText
     private lateinit var cluster: EditText
     private lateinit var gateway: EditText
+    private lateinit var forwards: EditText
     private lateinit var startPage: EditText
     private lateinit var status: TextView
     private lateinit var connect: Button
@@ -61,6 +63,7 @@ class MainActivity : Activity() {
         user = field(settings.user, "your PSI user name")
         cluster = field(settings.cluster, "ra.psi.ch")
         gateway = field(settings.gateway, "hopx.psi.ch")
+        forwards = field(settings.forwards, "e.g. 8888 -> localhost:8888")
         startPage = field(settings.startPage, "https://...").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
                         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -94,6 +97,10 @@ class MainActivity : Activity() {
             addView(label("Cluster you have access to")); addView(cluster)
             addView(note("Usually ra.psi.ch. Ask your PSI contact if you use another cluster."))
             addView(label("Gateway")); addView(gateway)
+            addView(label("Port forwards (optional)")); addView(forwards)
+            addView(note("Ports on this phone that lead to host:port as seen from the last host above " +
+                         "(\"localhost\" is that host). Open them as http://localhost:PORT in any browser. " +
+                         "Several: separate with commas."))
             addView(status)
             addView(connect)
             addView(label("Start page of the PSI browser")); addView(startPage)
@@ -149,6 +156,7 @@ class MainActivity : Activity() {
         settings.user = user.text.toString()
         settings.cluster = cluster.text.toString()
         settings.gateway = gateway.text.toString()
+        settings.forwards = forwards.text.toString()
         settings.startPage = startPage.text.toString()
     }
 
@@ -156,6 +164,10 @@ class MainActivity : Activity() {
         saveFields()
         if (settings.user.isEmpty()) {
             user.error = "Enter your PSI user name"
+            return false
+        }
+        runCatching { Tunnel.parseForwards(settings.forwards) }.onFailure {
+            forwards.error = it.message
             return false
         }
         TunnelService.start(this, TunnelService.ACTION_CONNECT)
@@ -271,7 +283,8 @@ class MainActivity : Activity() {
                 if (address.isEmpty()) return@setPositiveButton
                 val label = name.text.toString().trim().ifEmpty { Uri.parse(BrowserActivity.normalize(address)).host ?: address }
                 val external = inOwn.isChecked
-                if (external && !settings.allBrowsers) {
+                val local = Uri.parse(BrowserActivity.normalize(address)).host in setOf("localhost", "127.0.0.1")
+                if (external && !settings.allBrowsers && !local) {  // a port forward needs no proxy
                     Toast.makeText(this, "Also switch on 'Use in all browsers', otherwise your browser " +
                                          "cannot reach PSI pages.", Toast.LENGTH_LONG).show()
                 }
@@ -328,8 +341,9 @@ class MainActivity : Activity() {
                 pending = null  // the login failed or was cancelled: the message says why
             }
         }
+        val ports = runCatching { Tunnel.parseForwards(settings.forwards) }.getOrDefault(emptyList())
         status.text = when (s) {
-            State.CONNECTED -> "● Connected"
+            State.CONNECTED -> "● Connected" + if (ports.isNotEmpty()) "\nPorts: " + Tunnel.describeForwards(ports) else ""
             State.CONNECTING -> "◔ Logging in..."
             State.DISCONNECTED -> "○ Disconnected"
         } + if (Hub.message.isNotEmpty() && s != State.CONNECTED) "\n" + Hub.message else ""
@@ -352,6 +366,7 @@ class MainActivity : Activity() {
         user.isEnabled = s == State.DISCONNECTED
         cluster.isEnabled = s == State.DISCONNECTED
         gateway.isEnabled = s == State.DISCONNECTED
+        forwards.isEnabled = s == State.DISCONNECTED
         log.text = Hub.logText()
     }
 

@@ -33,13 +33,18 @@ name inside PSI, or the service may be off; for internal certificates it asks wh
 While connected, a notification keeps the connection alive (with a *Disconnect* button). Other apps can
 use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they offer proxy settings.
 
+**Port forwards** (optional): a web service that only listens on the host itself (`localhost`) is not
+reachable through the proxies. *Port forwards* makes it a port on the phone: `8888 -> localhost:8888` opens
+port 8888 on the phone to port 8888 of the last host in *Cluster* (`localhost` is that host; any other name
+is resolved there too). Open it as `http://localhost:8888` in any browser, also without *Use in all browsers*;
+web apps can be installed from there like from any secure page. Several: separate with commas.
+
 ## Status
 
 Prototype. Working: login flow (also against the simulated hopx), the setup connection, cluster login
 through it, the in-app browser via HTTP proxy (CONNECT for https), SOCKS5 for other apps, pause between
-login attempts, remembered passwords, 3 tries per login, home-screen launchers, and "Use in all browsers"
-(Android 10+). Not yet: Firefox (it ignores Android's proxy setting), saved cluster SSH keys, settings for
-extra port forwards.
+login attempts, remembered passwords, 3 tries per login, home-screen launchers, "Use in all browsers"
+(Android 10+), port forwards. Not yet: Firefox (it ignores Android's proxy setting), saved cluster SSH keys.
 
 ## Development
 

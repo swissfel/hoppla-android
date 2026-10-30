@@ -126,9 +126,17 @@ class Tunnel(
             }
             val cl = prev
             cluster = cl
-            for (f in cfg.forwards) cl.setPortForwardingL("127.0.0.1", f.localPort, f.host, f.port)
+            for (f in cfg.forwards) {
+                try {
+                    cl.setPortForwardingL("127.0.0.1", f.localPort, f.host, f.port)
+                } catch (e: JSchException) {
+                    throw TunnelException("Port ${f.localPort} on this device is already in use by another app; " +
+                                          "choose another one for the forward to ${f.host}:${f.port}.")
+                }
+            }
             servers += HttpProxyServer(cfg.httpProxyPort, ::open, log).also { it.start() }
             servers += Socks5Server(cfg.socksPort, ::open, log).also { it.start() }
+            if (cfg.forwards.isNotEmpty()) log("Port forwards: ${describeForwards(cfg.forwards)} (on ${hostPort(cfg.hops.last()).first}).")
             setState(State.CONNECTED, "Connected through $route.")
             watch()
         } catch (e: Exception) {
@@ -327,7 +335,29 @@ class Tunnel(
         /** "beamline-gw, beamline-console" or "beamline-gw -> beamline-console" -> list of hops */
         fun parseHops(s: String): List<String> =
             s.split(",", "->", "\u2192", " ").map { it.trim() }.filter { it.isNotEmpty() }
-        const val LOGIN_FAILED = "Login failed: wrong user name, password or MFA code."
+
+        /**
+         * "8888 -> localhost:8888, 5901 -> somehost:5900" -> forwards (separated by commas, semicolons or
+         * new lines; "->", "→" or "=" between the two sides). A bare port ("8888") means localhost:8888.
+         * The target is resolved on the last host, so "localhost" is that host itself.
+         */
+        fun parseForwards(s: String): List<Forward> =
+            s.split(",", ";", "\n").map { it.trim() }.filter { it.isNotEmpty() }.map { entry ->
+                val parts = entry.split("->", "→", "=").map { it.trim() }
+                val local = parts[0].toIntOrNull()
+                require(parts.size <= 2 && local != null && local in 1..65535) {
+                    "Not a port forward: \"$entry\" (e.g. 8888 -> localhost:8888)"
+                }
+                val target = parts.getOrNull(1)?.let { if (it.startsWith(":")) "localhost$it" else it }
+                val (host, port) = if (target == null) "localhost" to local else hostPort(target, default = -1)
+                require(host.isNotEmpty() && port in 1..65535) { "Missing or wrong target port in \"$entry\"" }
+                Forward(local, host, port)
+            }
+
+        fun describeForwards(forwards: List<Forward>) =
+            forwards.joinToString(", ") { "${it.localPort} → ${it.host}:${it.port}" }
+
+        const val LOGIN_FAILED ="Login failed: wrong user name, password or MFA code."
         private val YES_NO = Regex("""\((y|yes)\s*/\s*(n|no)\)|\[(y|yes)\s*/\s*(n|no)]""", RegexOption.IGNORE_CASE)
 
         fun explain(e: Throwable): String {

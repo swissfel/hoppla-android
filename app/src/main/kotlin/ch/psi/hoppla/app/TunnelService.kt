@@ -34,8 +34,16 @@ class TunnelService : Service() {
         goForeground("Connecting...")
         val prefs = Settings(this)
         val (gwHost, gwPort) = prefs.gateway.split(":").let { it[0] to (it.getOrNull(1)?.toIntOrNull() ?: 22) }
+        val forwards = try {
+            Tunnel.parseForwards(prefs.forwards)
+        } catch (e: IllegalArgumentException) {  // the screen checks this too; a launcher may not
+            Hub.update(State.DISCONNECTED, e.message ?: "Wrong port forward.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
         val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, hops = Tunnel.parseHops(prefs.cluster),
-                               httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT)
+                               httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT, forwards = forwards)
         Tunnel.DEBUG = false  // true: detailed SSH log (JSch) for troubleshooting
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
         t.onState = { s, msg ->
@@ -124,6 +132,9 @@ class Settings(c: Context) {
     var allBrowsers: Boolean  // "Use in all browsers" (system proxy through a VPN, Android 10+)
         get() = p.getBoolean("allBrowsers", false)
         set(v) = p.edit().putBoolean("allBrowsers", v).apply()
+    var forwards: String  // extra port forwards, e.g. "8888 -> localhost:8888" (see Tunnel.parseForwards)
+        get() = p.getString("forwards", "") ?: ""
+        set(v) = p.edit().putString("forwards", v.trim()).apply()
     var startPage: String
         get() = p.getString("startPage", "https://www.psi.ch/") ?: "https://www.psi.ch/"
         set(v) = p.edit().putString("startPage", v.trim()).apply()
