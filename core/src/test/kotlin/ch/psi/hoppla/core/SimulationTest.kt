@@ -10,6 +10,7 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.URL
 import java.nio.file.Files
+import kotlin.concurrent.thread
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -51,10 +52,11 @@ class SimulationTest {
     }
 
     private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch"),
-                       a: Answers = Answers(password), store: PasswordStore = NoPasswordStore): Pair<Tunnel, Answers> {
+                       a: Answers = Answers(password), store: PasswordStore = NoPasswordStore,
+                       forwards: List<Forward> = emptyList()): Pair<Tunnel, Answers> {
         val (h, p) = fake.split(":")
         val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), hops = hops,
-                               httpProxyPort = 18080, socksPort = 11080)
+                               httpProxyPort = 18080, socksPort = 11080, forwards = forwards)
         return Tunnel(cfg, a, dir, { println("  log: $it") }, store) to a
     }
 
@@ -108,6 +110,41 @@ class SimulationTest {
         } finally {
             t.disconnect()
         }
+    }
+
+    @Test
+    fun f_portForwardReachesAServiceOnTheLastHost() {
+        assumeTrue("fake hopx not running", reachable())
+        // a service listening only on the last host's own loopback (here: this machine's)
+        val service = java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+        thread(isDaemon = true) {
+            repeat(2) {
+                val c = runCatching { service.accept() }.getOrNull() ?: return@thread
+                val line = c.getInputStream().bufferedReader().readLine()
+                c.getOutputStream().write("service got: $line\n".toByteArray())
+                c.close()
+            }
+        }
+        Thread.sleep(6000)
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val forwards = Tunnel.parseForwards("18097 -> localhost:${service.localPort}")
+        val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"), forwards = forwards)
+        t.connect()
+        try {
+            repeat(2) { i ->  // the forward stays usable, one connection after the other
+                Socket("127.0.0.1", 18097).use { s ->
+                    s.getOutputStream().write("hello $i\n".toByteArray())
+                    val reply = s.getInputStream().bufferedReader().readLine()
+                    println("through the forward: $reply")
+                    assertEquals("service got: hello $i", reply)
+                }
+            }
+        } finally {
+            t.disconnect()
+            service.close()
+        }
+        // after disconnecting the local port is free again
+        java.net.ServerSocket(18097, 1, java.net.InetAddress.getByName("127.0.0.1")).close()
     }
 
     @Test
@@ -176,6 +213,26 @@ class SimulationTest {
             fail("cooldown should block")
         } catch (e: TunnelException) {
             assertTrue("Please wait" in e.message!!)
+        }
+    }
+}
+
+class ForwardsTest {
+    @Test
+    fun forwardsAreParsed() {
+        assertEquals(listOf(Forward(8888, "localhost", 8888), Forward(5901, "somehost", 5900)),
+                     Tunnel.parseForwards("8888 -> localhost:8888, 5901 → somehost:5900"))
+        assertEquals(listOf(Forward(8888, "localhost", 8888), Forward(9000, "localhost", 9001)),
+                     Tunnel.parseForwards(" 8888 ;\n9000=:9001 "))
+        assertEquals(emptyList(), Tunnel.parseForwards("  "))
+        assertEquals("8888 → localhost:8888", Tunnel.describeForwards(Tunnel.parseForwards("8888")))
+    }
+
+    @Test
+    fun badForwardsAreRefusedWithTheEntry() {
+        for (bad in listOf("abc", "8888 -> somehost", "70000 -> localhost:1", "8888 -> localhost:0", "1 -> 2 -> 3")) {
+            val e = runCatching { Tunnel.parseForwards(bad) }.exceptionOrNull()
+            assertTrue(e is IllegalArgumentException && bad.split(" ")[0] in e.message!!, "$bad: $e")
         }
     }
 }
