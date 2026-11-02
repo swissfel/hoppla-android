@@ -97,6 +97,8 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             addView(TextView(context).apply { text = "Hop into PSI"; textSize = 22f })
+            addView(note("Hoppla " + runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
+                .getOrNull().orEmpty()))
             addView(label("PSI user name")); addView(user)
             addView(label("Cluster you have access to")); addView(cluster)
             addView(note("Usually ra.psi.ch. Ask your PSI contact if you use another cluster."))
