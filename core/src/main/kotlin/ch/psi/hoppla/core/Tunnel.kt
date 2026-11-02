@@ -1,6 +1,7 @@
 package ch.psi.hoppla.core
 
 import com.jcraft.jsch.ChannelDirectTCPIP
+import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
@@ -19,6 +20,8 @@ import kotlin.concurrent.thread
  *  2. SSH logins hop by hop through that connection: a cluster (Ra), or a chain such as
  *     beamline-gw -> beamline-console (each name is resolved on the host before it)
  *  3. proxies / forwards that open channels on the last host's connection
+ *  4. optionally a command on the last host (e.g. starting the service a forward leads to),
+ *     with a terminal, so that it ends when the connection does
  * hopx blocks addresses after failed or frequent logins, so: one attempt per connect,
  * never an automatic reconnect, and a pause between attempts (RateLimit).
  */
@@ -33,6 +36,8 @@ data class TunnelConfig(
     val httpProxyPort: Int = 8080,
     val socksPort: Int = 1080,
     val forwards: List<Forward> = emptyList(),
+    /** Run on the last host once connected (with a terminal), stopped on disconnect; "" = none. */
+    val command: String = "",
 )
 
 /** How the tunnel asks the person in front of the screen. Return null to cancel. */
@@ -96,6 +101,7 @@ class Tunnel(
     private val hopSessions = mutableListOf<Session>()
     private val route get() = cfg.hops.joinToString(" \u2192 ") { hostPort(it).first }
     private var shell: ChannelShell? = null
+    private var command: ChannelExec? = null
     private val servers = mutableListOf<ProxyServer>()
     @Volatile private var stopping = false
 
@@ -137,6 +143,7 @@ class Tunnel(
             servers += HttpProxyServer(cfg.httpProxyPort, ::open, log).also { it.start() }
             servers += Socks5Server(cfg.socksPort, ::open, log).also { it.start() }
             if (cfg.forwards.isNotEmpty()) log("Port forwards: ${describeForwards(cfg.forwards)} (on ${hostPort(cfg.hops.last()).first}).")
+            if (cfg.command.isNotBlank()) runCommand(cl, cfg.command.trim())
             setState(State.CONNECTED, "Connected through $route.")
             watch()
         } catch (e: Exception) {
@@ -151,6 +158,11 @@ class Tunnel(
 
     fun disconnect(quiet: Boolean = false) {
         stopping = true
+        command?.let { ch ->  // first: it may be serving what the forwards lead to
+            runCatching { ch.sendSignal("HUP") }
+            runCatching { ch.disconnect() }  // closes its terminal: the command gets SIGHUP from it too
+        }
+        command = null
         servers.forEach { it.stop() }
         servers.clear()
         hopSessions.asReversed().forEach { runCatching { it.disconnect() } }
@@ -194,6 +206,33 @@ class Tunnel(
         s.connect(30_000)
         asker.loggedIn()
         return s
+    }
+
+    /**
+     * The command of [TunnelConfig.command] on the last host: with a terminal (when the channel closes,
+     * the terminal hangs up and the command gets SIGHUP, as when an ssh window is closed), its output
+     * in the log. It ending does not end the tunnel.
+     */
+    private fun runCommand(host: Session, text: String) {
+        val ch = host.openChannel("exec") as ChannelExec
+        ch.setCommand(text)
+        ch.setPty(true)
+        ch.setPtyType("dumb")
+        val out = ch.inputStream
+        ch.connect(15_000)
+        command = ch
+        log("Command on ${hostPort(cfg.hops.last()).first}: $text")
+        thread(isDaemon = true, name = "hoppla-command") {
+            val lines = out.bufferedReader(Charsets.UTF_8)
+            while (true) {
+                val line = runCatching { lines.readLine() }.getOrNull() ?: break
+                if (line.isNotBlank()) log("| ${line.trimEnd()}")
+            }
+            if (!stopping) {
+                val code = ch.exitStatus
+                log("The command ended" + if (code >= 0) " (exit status $code)." else ".")
+            }
+        }
     }
 
     /** hopx needs an interactive session with its own terminal before it forwards anything. */

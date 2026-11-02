@@ -43,7 +43,8 @@ class TunnelService : Service() {
             return
         }
         val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, hops = Tunnel.parseHops(prefs.cluster),
-                               httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT, forwards = forwards)
+                               httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT, forwards = forwards,
+                               command = prefs.command)
         Tunnel.DEBUG = false  // true: detailed SSH log (JSch) for troubleshooting
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
         t.onState = { s, msg ->
@@ -135,6 +136,9 @@ class Settings(c: Context) {
     var forwards: String  // extra port forwards, e.g. "8888 -> localhost:8888" (see Tunnel.parseForwards)
         get() = p.getString("forwards", "") ?: ""
         set(v) = p.edit().putString("forwards", v.trim()).apply()
+    var command: String  // run on the last host once connected, stopped on disconnect (Tunnel.runCommand)
+        get() = p.getString("command", "") ?: ""
+        set(v) = p.edit().putString("command", v.trim()).apply()
     var startPage: String
         get() = p.getString("startPage", "https://www.psi.ch/") ?: "https://www.psi.ch/"
         set(v) = p.edit().putString("startPage", v.trim()).apply()
