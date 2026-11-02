@@ -32,6 +32,7 @@ class MainActivity : Activity() {
     private lateinit var cluster: EditText
     private lateinit var gateway: EditText
     private lateinit var forwards: EditText
+    private lateinit var command: EditText
     private lateinit var startPage: EditText
     private lateinit var status: TextView
     private lateinit var connect: Button
@@ -64,6 +65,9 @@ class MainActivity : Activity() {
         cluster = field(settings.cluster, "ra.psi.ch")
         gateway = field(settings.gateway, "hopx.psi.ch")
         forwards = field(settings.forwards, "e.g. 8888 -> localhost:8888")
+        command = field(settings.command, "e.g. ./start-service.sh").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
         startPage = field(settings.startPage, "https://...").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or
                         InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -101,6 +105,9 @@ class MainActivity : Activity() {
             addView(note("Ports on this phone that lead to host:port as seen from the last host above " +
                          "(\"localhost\" is that host). Open them as http://localhost:PORT in any browser. " +
                          "Several: separate with commas."))
+            addView(label("Command on connect (optional)")); addView(command)
+            addView(note("Runs on the last host above once connected, e.g. to start the service a port " +
+                         "forward leads to. Its output appears in the log; it is stopped when you disconnect."))
             addView(status)
             addView(connect)
             addView(label("Start page of the PSI browser")); addView(startPage)
@@ -157,6 +164,7 @@ class MainActivity : Activity() {
         settings.cluster = cluster.text.toString()
         settings.gateway = gateway.text.toString()
         settings.forwards = forwards.text.toString()
+        settings.command = command.text.toString()
         settings.startPage = startPage.text.toString()
     }
 
@@ -367,6 +375,7 @@ class MainActivity : Activity() {
         cluster.isEnabled = s == State.DISCONNECTED
         gateway.isEnabled = s == State.DISCONNECTED
         forwards.isEnabled = s == State.DISCONNECTED
+        command.isEnabled = s == State.DISCONNECTED
         log.text = Hub.logText()
     }
 

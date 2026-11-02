@@ -39,12 +39,16 @@ port 8888 on the phone to port 8888 of the last host in *Cluster* (`localhost` i
 is resolved there too). Open it as `http://localhost:8888` in any browser, also without *Use in all browsers*;
 web apps can be installed from there like from any secure page. Several: separate with commas.
 
+**Command on connect** (optional): a command run on the last host in *Cluster* once connected, e.g. a
+script that starts the service a port forward leads to. It runs with a terminal, its output appears in
+Hoppla's log, and it is stopped when you disconnect (like closing an ssh window).
+
 ## Status
 
 Prototype. Working: login flow (also against the simulated hopx), the setup connection, cluster login
 through it, the in-app browser via HTTP proxy (CONNECT for https), SOCKS5 for other apps, pause between
 login attempts, remembered passwords, 3 tries per login, home-screen launchers, "Use in all browsers"
-(Android 10+), port forwards. Not yet: Firefox (it ignores Android's proxy setting), saved cluster SSH keys.
+(Android 10+), port forwards, a command on connect. Not yet: Firefox (it ignores Android's proxy setting), saved cluster SSH keys.
 
 ## Development
 

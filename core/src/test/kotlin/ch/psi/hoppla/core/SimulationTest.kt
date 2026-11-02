@@ -53,11 +53,12 @@ class SimulationTest {
 
     private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch"),
                        a: Answers = Answers(password), store: PasswordStore = NoPasswordStore,
-                       forwards: List<Forward> = emptyList()): Pair<Tunnel, Answers> {
+                       forwards: List<Forward> = emptyList(), command: String = "",
+                       logged: MutableList<String> = mutableListOf()): Pair<Tunnel, Answers> {
         val (h, p) = fake.split(":")
         val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), hops = hops,
-                               httpProxyPort = 18080, socksPort = 11080, forwards = forwards)
-        return Tunnel(cfg, a, dir, { println("  log: $it") }, store) to a
+                               httpProxyPort = 18080, socksPort = 11080, forwards = forwards, command = command)
+        return Tunnel(cfg, a, dir, { println("  log: $it"); synchronized(logged) { logged += it } }, store) to a
     }
 
     @Test
@@ -145,6 +146,35 @@ class SimulationTest {
         }
         // after disconnecting the local port is free again
         java.net.ServerSocket(18097, 1, java.net.InetAddress.getByName("127.0.0.1")).close()
+    }
+
+    @Test
+    fun g_commandOnConnectServesUntilDisconnect() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val port = java.net.ServerSocket(0).use { it.localPort }  // free on "the last host" (this machine)
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val logged = mutableListOf<String>()
+        val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"),
+                            forwards = Tunnel.parseForwards("18098 -> localhost:$port"),
+                            command = "fake-serve $port", logged = logged)
+        t.connect()
+        try {
+            // the command's output arrives in the log, and what it serves is reachable through the forward
+            val deadline = System.currentTimeMillis() + 5000
+            while (synchronized(logged) { logged.none { "fake service listening" in it } } &&
+                   System.currentTimeMillis() < deadline) Thread.sleep(100)
+            assertTrue(synchronized(logged) { logged.any { it == "| fake service listening on $port" } }, "output in the log")
+            Socket("127.0.0.1", 18098).use { s ->
+                assertEquals("fake service", s.getInputStream().bufferedReader().readLine())
+            }
+        } finally {
+            t.disconnect()
+        }
+        // disconnecting ended the command: nothing listens on the last host any more
+        Thread.sleep(1000)
+        val stillThere = runCatching { Socket("127.0.0.1", port).close() }.isSuccess
+        assertTrue(!stillThere, "the command still runs after disconnecting")
     }
 
     @Test
