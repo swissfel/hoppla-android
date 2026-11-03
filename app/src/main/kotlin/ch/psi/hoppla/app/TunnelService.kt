@@ -48,6 +48,8 @@ class TunnelService : Service() {
                                command = prefs.command, route = prefs.routeValue)
         Tunnel.DEBUG = false  // true: detailed SSH log (JSch) for troubleshooting
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
+        Hub.setLink(null)
+        t.onLink = { Hub.setLink(it) }
         t.onState = { s, msg ->
             Hub.update(s, msg)
             if (s == State.CONNECTED) {
@@ -55,6 +57,7 @@ class TunnelService : Service() {
                 if (prefs.allBrowsers) ProxyVpnService.start(this)  // Chrome & co. use the tunnel for PSI
             }
             if (s == State.DISCONNECTED) {
+                Hub.setLink(null)
                 ProxyVpnService.stop(this)
                 Hub.tunnel = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -145,6 +148,9 @@ class Settings(c: Context) {
     var command: String  // run on the last host once connected, stopped on disconnect (Tunnel.runCommand)
         get() = p.getString("command", "") ?: ""
         set(v) = p.edit().putString("command", v.trim()).apply()
+    var openLinks: Boolean  // open a link from the command's output by itself (MainActivity.render)
+        get() = p.getBoolean("openLinks", true)
+        set(v) = p.edit().putBoolean("openLinks", v).apply()
     var startPage: String
         get() = p.getString("startPage", "https://www.psi.ch/") ?: "https://www.psi.ch/"
         set(v) = p.edit().putString("startPage", v.trim()).apply()

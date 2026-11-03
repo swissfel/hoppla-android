@@ -24,6 +24,10 @@ object Hub {
     @Volatile var tunnel: Tunnel? = null
     @Volatile var state: State = State.DISCONNECTED
     @Volatile var message: String = ""
+    /** The last link to a forwarded port that the command on connect printed (Tunnel.onLink). */
+    @Volatile var link: String? = null
+        private set
+    @Volatile var linkOpened: String? = null  // opened by itself already
     private val logLines = ArrayDeque<String>()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
@@ -39,6 +43,11 @@ object Hub {
             line.lines().filter { it.isNotBlank() }.forEach { logLines.addLast(it) }
             while (logLines.size > 200) logLines.removeFirst()
         }
+        changed()
+    }
+
+    fun setLink(url: String?) {
+        link = url
         changed()
     }
 

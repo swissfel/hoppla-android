@@ -96,6 +96,8 @@ class Tunnel(
     @Volatile var state = State.DISCONNECTED
         private set
     var onState: (State, String) -> Unit = { _, _ -> }
+    /** A link to a forwarded port appeared in the command's output (already pointing at the phone port). */
+    var onLink: (String) -> Unit = {}
 
     init {
         if (System.getProperty("hoppla.debug") == "1" || DEBUG) {
@@ -297,6 +299,7 @@ class Tunnel(
             while (true) {
                 val line = runCatching { lines.readLine() }.getOrNull() ?: break
                 if (line.isNotBlank()) log("| ${line.trimEnd()}")
+                forwardedLink(line, cfg.forwards)?.let { onLink(it) }
             }
             if (!stopping) {
                 val code = ch.exitStatus
@@ -464,6 +467,23 @@ class Tunnel(
                 require(host.isNotEmpty() && port in 1..65535) { "Missing or wrong target port in \"$entry\"" }
                 Forward(local, host, port)
             }
+
+        private val LOCAL_URL = Regex("""(https?)://(localhost|127\.0\.0\.1)(?::(\d+))?(/[^\s"'<>]*)?""")
+
+        /**
+         * The first http(s)://localhost link in [line] that one of [forwards] leads to, as it is opened on
+         * this device: "http://localhost:8097/?token=x" with "18097 -> localhost:8097" gives
+         * "http://localhost:18097/?token=x". Links to ports that are not forwarded give null.
+         */
+        fun forwardedLink(line: String, forwards: List<Forward>): String? {
+            for (m in LOCAL_URL.findAll(line)) {
+                val (scheme, _, portText, rest) = m.destructured
+                val port = portText.toIntOrNull() ?: if (scheme == "https") 443 else 80
+                val f = forwards.firstOrNull { it.port == port && it.host in setOf("localhost", "127.0.0.1") } ?: continue
+                return "$scheme://localhost:${f.localPort}" + rest.trimEnd('.', ',', ';', ')', ']')
+            }
+            return null
+        }
 
         fun describeForwards(forwards: List<Forward>) =
             forwards.joinToString(", ") { "${it.localPort} → ${it.host}:${it.port}" }
