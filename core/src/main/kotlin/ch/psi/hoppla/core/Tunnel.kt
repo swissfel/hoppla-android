@@ -11,6 +11,8 @@ import com.jcraft.jsch.UserInfo
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import kotlin.concurrent.thread
 
 /**
@@ -24,8 +26,18 @@ import kotlin.concurrent.thread
  *     with a terminal, so that it ends when the connection does
  * hopx blocks addresses after failed or frequent logins, so: one attempt per connect,
  * never an automatic reconnect, and a pause between attempts (RateLimit).
+ *
+ * Inside the PSI network the gateway is not needed: with [Route.AUTO] the first hop is tried directly
+ * first (an SSH greeting within [TunnelConfig.directProbeMs]), and 1. is skipped when it answers.
+ * The check never contacts the gateway, so it costs no login there.
  */
 data class Forward(val localPort: Int, val host: String, val port: Int)
+
+enum class Route {
+    AUTO,  // directly if the first hop answers, otherwise through the gateway
+    GATEWAY,  // always through the gateway
+    DIRECT,  // never through the gateway (inside the PSI network)
+}
 
 data class TunnelConfig(
     val user: String,
@@ -38,6 +50,9 @@ data class TunnelConfig(
     val forwards: List<Forward> = emptyList(),
     /** Run on the last host once connected (with a terminal), stopped on disconnect; "" = none. */
     val command: String = "",
+    val route: Route = Route.AUTO,
+    /** [Route.AUTO]: how long the first hop has to answer directly. */
+    val directProbeMs: Int = 2000,
 )
 
 /** How the tunnel asks the person in front of the screen. Return null to cancel. */
@@ -104,33 +119,57 @@ class Tunnel(
     private var command: ChannelExec? = null
     private val servers = mutableListOf<ProxyServer>()
     @Volatile private var stopping = false
+    @Volatile private var direct = false  // this connection skipped the gateway
 
     val rateLimit = RateLimit(File(dataDir, "ratelimit.properties"))
 
     /** Blocks until connected (or throws TunnelException). Call from a background thread. */
     fun connect() {
         check(state == State.DISCONNECTED) { "already connected" }
-        rateLimit.waitSeconds().let { if (it > 0) throw TunnelException(RateLimit.message(it)) }
+        if (cfg.hops.isEmpty()) throw TunnelException("No host to hop through.")
         stopping = false
-        setState(State.CONNECTING, "Connecting to ${cfg.gateway}...")
-        rateLimit.attempt()
+        val (firstHost, firstPort) = hostPort(cfg.hops.first())
+        direct = when (cfg.route) {
+            Route.DIRECT -> true
+            Route.GATEWAY -> false
+            Route.AUTO -> {
+                setState(State.CONNECTING, "Checking whether $firstHost answers directly...")
+                answersDirectly(firstHost, firstPort).also {
+                    log(if (it) "$firstHost answers directly (inside the network): not using ${cfg.gateway}."
+                        else "$firstHost does not answer directly: going through ${cfg.gateway}.")
+                }
+            }
+        }
+        if (!direct) {
+            rateLimit.waitSeconds().let { if (it > 0) throw TunnelException(RateLimit.message(it)) }
+            setState(State.CONNECTING, "Connecting to ${cfg.gateway}...")
+            rateLimit.attempt()
+        }
+        var peer = "the gateway"  // who the network errors below are about
         try {
-            val gw = login(cfg.gateway, cfg.gatewayPort, null, "PSI gateway (${cfg.gateway})",
-                           "keyboard-interactive")
-            gateway = gw
-            rateLimit.success()
-            openSetupConnection(gw)
-            Thread.sleep(1500)  // let hopx open the way in before we use it
-            require(cfg.hops.isNotEmpty()) { "No host to hop through." }
-            var prev = gw
+            var prev: Session? = null
+            if (!direct) {
+                val gw = login(cfg.gateway, cfg.gatewayPort, null, "PSI gateway (${cfg.gateway})",
+                               "keyboard-interactive")
+                gateway = gw
+                rateLimit.success()
+                openSetupConnection(gw)
+                Thread.sleep(1500)  // let hopx open the way in before we use it
+                prev = gw
+            }
             for (hop in cfg.hops) {
                 val (host, port) = hostPort(hop)
-                val local = prev.setPortForwardingL("127.0.0.1", 0, host, port)
                 setState(State.CONNECTING, "Logging in to $host...")
-                prev = login("127.0.0.1", local, host, host, "publickey,keyboard-interactive,password")
+                peer = host
+                prev = if (prev == null) {
+                    login(host, port, host, host, HOP_METHODS)
+                } else {
+                    val local = prev.setPortForwardingL("127.0.0.1", 0, host, port)
+                    login("127.0.0.1", local, host, host, HOP_METHODS)
+                }
                 hopSessions += prev
             }
-            val cl = prev
+            val cl = prev!!
             cluster = cl
             for (f in cfg.forwards) {
                 try {
@@ -144,12 +183,12 @@ class Tunnel(
             servers += Socks5Server(cfg.socksPort, ::open, log).also { it.start() }
             if (cfg.forwards.isNotEmpty()) log("Port forwards: ${describeForwards(cfg.forwards)} (on ${hostPort(cfg.hops.last()).first}).")
             if (cfg.command.isNotBlank()) runCommand(cl, cfg.command.trim())
-            setState(State.CONNECTED, "Connected through $route.")
+            setState(State.CONNECTED, if (direct) "Connected directly through $route." else "Connected through $route.")
             watch()
         } catch (e: Exception) {
             log("error: $e")
-            val msg = explain(e)
-            if (msg == LOGIN_FAILED && gateway == null) rateLimit.failure()
+            val msg = explain(e, peer)
+            if (msg == LOGIN_FAILED && !direct && gateway == null) rateLimit.failure()
             disconnect(quiet = true)
             setState(State.DISCONNECTED, msg)
             throw TunnelException(msg)
@@ -186,6 +225,37 @@ class Tunnel(
     }
 
     // ------------------------------------------------------------------ internals
+
+    /**
+     * Whether host:port answers with an SSH greeting within [TunnelConfig.directProbeMs] (name lookup
+     * included): only then is it reachable without the gateway. A captive portal or firewall that
+     * accepts any connection does not count.
+     */
+    private fun answersDirectly(host: String, port: Int): Boolean {
+        var ok = false
+        val probe = thread(isDaemon = true, name = "hoppla-probe") {
+            ok = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(host, port), cfg.directProbeMs)
+                    s.soTimeout = cfg.directProbeMs
+                    val greeting = ByteArray(1024)
+                    var n = 0
+                    val input = s.getInputStream()
+                    // servers may send other lines before "SSH-2.0-..."
+                    while (n < greeting.size) {
+                        val r = input.read(greeting, n, greeting.size - n)
+                        if (r < 0) break
+                        n += r
+                        val text = String(greeting, 0, n, Charsets.ISO_8859_1)
+                        if (text.lines().any { it.startsWith("SSH-") }) return@use true
+                    }
+                    false
+                }
+            }.getOrDefault(false)
+        }
+        probe.join(cfg.directProbeMs * 2L)
+        return ok
+    }
 
     private fun setState(s: State, message: String) {
         state = s
@@ -263,17 +333,18 @@ class Tunnel(
         }
     }
 
-    /** Reports when the gateway session ends (network loss, 12 h limit, other login). */
+    /** Reports when the gateway session or a hop ends (network loss, 12 h limit, other login). */
     private fun watch() = thread(isDaemon = true, name = "hopx-watch") {
         while (!stopping) {
             Thread.sleep(2000)
-            val gw = gateway?.isConnected == true
-            val sh = shell?.isClosed == false
+            val gw = direct || gateway?.isConnected == true
+            val sh = direct || shell?.isClosed == false
             val cl = cluster != null && hopSessions.all { it.isConnected }
             if (!(gw && sh && cl) && !stopping) {
                 log("connection check: gateway=$gw setup-session=$sh cluster=$cl")
                 disconnect(quiet = true)
-                setState(State.DISCONNECTED, "The connection ended. Only one hopx session per user is allowed, " +
+                setState(State.DISCONNECTED, if (direct) "The connection ended." else
+                        "The connection ended. Only one hopx session per user is allowed, " +
                         "and sessions end after 12 hours.")
                 break
             }
@@ -359,6 +430,7 @@ class Tunnel(
     companion object {
         @JvmStatic var DEBUG = false
         const val MAX_TRIES = 3
+        private const val HOP_METHODS = "publickey,keyboard-interactive,password"
 
         fun isPasswordPrompt(p: String) =
             listOf("password", "passwort", "kennwort", "mot de passe", "passphrase").any { it in p.lowercase() }
@@ -399,20 +471,24 @@ class Tunnel(
         const val LOGIN_FAILED ="Login failed: wrong user name, password or MFA code."
         private val YES_NO = Regex("""\((y|yes)\s*/\s*(n|no)\)|\[(y|yes)\s*/\s*(n|no)]""", RegexOption.IGNORE_CASE)
 
-        fun explain(e: Throwable): String {
+        /** A message for the person; [peer]: who the network errors are about ("the gateway" or a host name). */
+        fun explain(e: Throwable, peer: String = "the gateway"): String {
             val m = (e.message ?: e.toString())
+            val Peer = if (peer.startsWith("the ")) peer.replaceFirstChar { it.uppercase() } else peer
             return when {
                 e is TunnelException -> m
                 "Auth cancel" in m -> "Login cancelled."
                 "Auth fail" in m || "Too many authentication" in m -> LOGIN_FAILED
                 "HostKey has been changed" in m || "reject HostKey" in m ->
                     "The server's identity changed. Contact PSI IT before connecting again."
-                "UnknownHost" in m || "UnknownHostException" in e.javaClass.name -> "Cannot find the gateway. Are you online?"
-                "timeout" in m.lowercase() -> "No answer from the gateway. Check your connection."
-                "Connection refused" in m -> "The gateway refused the connection."
+                "UnknownHost" in m || "UnknownHostException" in e.javaClass.name -> "Cannot find $peer. Are you online?"
+                "timeout" in m.lowercase() -> "No answer from $peer. Check your connection."
+                "Connection refused" in m -> "$Peer refused the connection."
                 "channel is not opened" in m || "open failed" in m ->
-                    "The gateway refused the connection to the cluster. Do you have access to it?"
-                "connection is closed by foreign host" in m -> "The gateway closed the connection."
+                    if (peer == "the gateway") "The gateway refused the connection to the cluster. Do you have access to it?"
+                    else "The connection to $peer was refused on the way. Do you have access to it?"
+                "connection is closed by foreign host" in m -> "$Peer closed the connection."
+                "Connection reset" in m && peer != "the gateway" -> "$Peer closed the connection at once."
                 "Connection reset" in m -> "The gateway closed the connection at once. It blocks addresses after " +
                         "too many or failed logins; wait a while before trying again."
                 else -> m

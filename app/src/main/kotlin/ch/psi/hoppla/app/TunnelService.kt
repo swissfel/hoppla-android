@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import ch.psi.hoppla.core.Route
 import ch.psi.hoppla.core.State
 import ch.psi.hoppla.core.Tunnel
 import ch.psi.hoppla.core.TunnelConfig
@@ -44,7 +45,7 @@ class TunnelService : Service() {
         }
         val cfg = TunnelConfig(user = prefs.user, gateway = gwHost, gatewayPort = gwPort, hops = Tunnel.parseHops(prefs.cluster),
                                httpProxyPort = Hub.HTTP_PROXY_PORT, socksPort = Hub.SOCKS_PORT, forwards = forwards,
-                               command = prefs.command)
+                               command = prefs.command, route = prefs.routeValue)
         Tunnel.DEBUG = false  // true: detailed SSH log (JSch) for troubleshooting
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
         t.onState = { s, msg ->
@@ -136,6 +137,11 @@ class Settings(c: Context) {
     var forwards: String  // extra port forwards, e.g. "8888 -> localhost:8888" (see Tunnel.parseForwards)
         get() = p.getString("forwards", "") ?: ""
         set(v) = p.edit().putString("forwards", v.trim()).apply()
+    var route: String  // "auto", "gateway" or "direct" (Tunnel's Route)
+        get() = p.getString("route", "auto") ?: "auto"
+        set(v) = p.edit().putString("route", v).apply()
+    val routeValue: Route
+        get() = when (route) { "gateway" -> Route.GATEWAY; "direct" -> Route.DIRECT; else -> Route.AUTO }
     var command: String  // run on the last host once connected, stopped on disconnect (Tunnel.runCommand)
         get() = p.getString("command", "") ?: ""
         set(v) = p.edit().putString("command", v.trim()).apply()

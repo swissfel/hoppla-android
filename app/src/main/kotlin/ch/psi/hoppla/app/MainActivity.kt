@@ -31,6 +31,7 @@ class MainActivity : Activity() {
     private lateinit var user: EditText
     private lateinit var cluster: EditText
     private lateinit var gateway: EditText
+    private lateinit var route: RadioGroup
     private lateinit var forwards: EditText
     private lateinit var command: EditText
     private lateinit var startPage: EditText
@@ -64,6 +65,13 @@ class MainActivity : Activity() {
         user = field(settings.user, "your PSI user name")
         cluster = field(settings.cluster, "ra.psi.ch")
         gateway = field(settings.gateway, "hopx.psi.ch")
+        route = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            for ((i, r) in ROUTES.withIndex()) addView(RadioButton(context).apply {
+                id = View.generateViewId(); text = ROUTE_LABELS[i]; isChecked = r == settings.route
+                tag = r
+            })
+        }
         forwards = field(settings.forwards, "e.g. 8888 -> localhost:8888")
         command = field(settings.command, "e.g. ./start-service.sh").apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -103,6 +111,9 @@ class MainActivity : Activity() {
             addView(label("Cluster you have access to")); addView(cluster)
             addView(note("Usually ra.psi.ch. Ask your PSI contact if you use another cluster."))
             addView(label("Gateway")); addView(gateway)
+            addView(route)
+            addView(note("Automatic: if the first host above answers directly (e.g. on the PSI network), the " +
+                         "gateway is skipped. Gateway / Direct: always or never through the gateway."))
             addView(label("Port forwards (optional)")); addView(forwards)
             addView(note("Ports on this phone that lead to host:port as seen from the last host above " +
                          "(\"localhost\" is that host). Open them as http://localhost:PORT in any browser. " +
@@ -165,6 +176,7 @@ class MainActivity : Activity() {
         settings.user = user.text.toString()
         settings.cluster = cluster.text.toString()
         settings.gateway = gateway.text.toString()
+        route.findViewById<RadioButton>(route.checkedRadioButtonId)?.let { settings.route = it.tag as String }
         settings.forwards = forwards.text.toString()
         settings.command = command.text.toString()
         settings.startPage = startPage.text.toString()
@@ -353,7 +365,8 @@ class MainActivity : Activity() {
         }
         val ports = runCatching { Tunnel.parseForwards(settings.forwards) }.getOrDefault(emptyList())
         status.text = when (s) {
-            State.CONNECTED -> "● Connected" + if (ports.isNotEmpty()) "\nPorts: " + Tunnel.describeForwards(ports) else ""
+            State.CONNECTED -> "● Connected" + (if (Hub.message.startsWith("Connected directly")) " directly"
+                                                 else " via " + settings.gateway) + if (ports.isNotEmpty()) "\nPorts: " + Tunnel.describeForwards(ports) else ""
             State.CONNECTING -> "◔ Logging in..."
             State.DISCONNECTED -> "○ Disconnected"
         } + if (Hub.message.isNotEmpty() && s != State.CONNECTED) "\n" + Hub.message else ""
@@ -368,7 +381,7 @@ class MainActivity : Activity() {
             wait > 0 -> "Connect (wait ${wait / 60}:${"%02d".format(wait % 60)})"
             else -> "Connect"
         }
-        connect.isEnabled = wait == 0
+        connect.isEnabled = wait == 0 || settings.route != "gateway"  // the pause is for the gateway only
         val saved = SecretStore(this).count()
         forget.text = "Forget saved passwords ($saved)"
         forget.visibility = if (saved > 0) View.VISIBLE else View.GONE
@@ -376,6 +389,7 @@ class MainActivity : Activity() {
         user.isEnabled = s == State.DISCONNECTED
         cluster.isEnabled = s == State.DISCONNECTED
         gateway.isEnabled = s == State.DISCONNECTED
+        for (i in 0 until route.childCount) route.getChildAt(i).isEnabled = s == State.DISCONNECTED
         forwards.isEnabled = s == State.DISCONNECTED
         command.isEnabled = s == State.DISCONNECTED
         log.text = Hub.logText()
@@ -383,6 +397,8 @@ class MainActivity : Activity() {
 
     companion object {
         const val ACTION_LAUNCH = "ch.psi.hoppla.LAUNCH"
+        private val ROUTES = listOf("auto", "gateway", "direct")  // Settings.route
+        private val ROUTE_LABELS = listOf("Automatic", "Gateway", "Direct")
         private const val REQ_VPN = 7
     }
 }
