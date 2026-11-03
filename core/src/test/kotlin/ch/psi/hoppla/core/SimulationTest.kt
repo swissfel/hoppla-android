@@ -19,7 +19,8 @@ import kotlin.test.fail
  * End-to-end against the desktop project's tools/fake_hopx.py (hopx + "Ra" imitation):
  *   python tools/fake_hopx.py &      (in ../hoppla, needs paramiko)
  *   ./gradlew :core:test -Dhoppla.fakeHop=127.0.0.1:2022
- * Skipped when the fake hopx is not running.
+ * Skipped when the fake hopx is not running. Its "Ra" is expected one port above (2023), where the
+ * direct-route tests log in without the gateway.
  */
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class SimulationTest {
@@ -54,10 +55,13 @@ class SimulationTest {
     private fun tunnel(password: String, dir: File, hops: List<String> = listOf("ra.psi.ch"),
                        a: Answers = Answers(password), store: PasswordStore = NoPasswordStore,
                        forwards: List<Forward> = emptyList(), command: String = "",
-                       logged: MutableList<String> = mutableListOf()): Pair<Tunnel, Answers> {
+                       logged: MutableList<String> = mutableListOf(),
+                       route: Route = Route.GATEWAY, gatewayPort: Int? = null): Pair<Tunnel, Answers> {
         val (h, p) = fake.split(":")
-        val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = p.toInt(), hops = hops,
-                               httpProxyPort = 18080, socksPort = 11080, forwards = forwards, command = command)
+        // GATEWAY by default: with AUTO, a test machine inside PSI would reach the real ra.psi.ch
+        val cfg = TunnelConfig(user = "tester", gateway = h, gatewayPort = gatewayPort ?: p.toInt(), hops = hops,
+                               httpProxyPort = 18080, socksPort = 11080, forwards = forwards, command = command,
+                               route = route)
         return Tunnel(cfg, a, dir, { println("  log: $it"); synchronized(logged) { logged += it } }, store) to a
     }
 
@@ -221,6 +225,52 @@ class SimulationTest {
         assertEquals(null, store.map["tester@ra.psi.ch"])  // not ticked "remember" this time: forgotten
     }
 
+    private val fakeRa get() = fake.split(":").let { (h, p) -> "$h:${p.toInt() + 1}" }
+
+    @Test
+    fun h_autoGoesDirectlyWhenTheFirstHostAnswers() {
+        assumeTrue("fake hopx not running", reachable())
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val logged = mutableListOf<String>()
+        // the gateway is unreachable, as it is from some internal networks; Ra answers directly
+        val (t, answers) = tunnel("secret", dir, listOf(fakeRa), logged = logged, route = Route.AUTO,
+                                  gatewayPort = closedPort())
+        t.connect()
+        try {
+            assertEquals(State.CONNECTED, t.state)
+            assertTrue(synchronized(logged) { logged.any { "answers directly" in it } })
+            assertTrue(synchronized(logged) { logged.any { it.startsWith("Connected directly through") } })
+            assertTrue(answers.asked.none { "Verification" in it }, "no MFA without the gateway")
+            Thread.sleep(3000)  // the connection monitor must not miss the gateway it never had
+            assertEquals(State.CONNECTED, t.state)
+            val http = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 18080))
+            val page = URL("http://intranet.psi.ch/test").openConnection(http).getInputStream().readBytes().decodeToString()
+            assertTrue("inside PSI" in page)
+        } finally {
+            t.disconnect()
+        }
+        assertEquals(0, t.rateLimit.waitSeconds(), "a direct login does not count against the gateway")
+    }
+
+    @Test
+    fun i_autoUsesTheGatewayWhenTheFirstHostDoesNotAnswer() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val logged = mutableListOf<String>()
+        // "beamline-gw" only exists behind the (fake) gateway
+        val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"),
+                            logged = logged, route = Route.AUTO)
+        t.connect()
+        try {
+            assertEquals(State.CONNECTED, t.state)
+            assertTrue(synchronized(logged) { logged.any { "does not answer directly" in it } })
+            assertTrue(synchronized(logged) { logged.none { "Connected directly" in it } })
+        } finally {
+            t.disconnect()
+        }
+    }
+
     @Test
     fun z_threeWrongPasswordsEndTheAttemptAndStartThePause() {
         assumeTrue("fake hopx not running", reachable())
@@ -243,6 +293,64 @@ class SimulationTest {
             fail("cooldown should block")
         } catch (e: TunnelException) {
             assertTrue("Please wait" in e.message!!)
+        }
+    }
+}
+
+private fun closedPort() = java.net.ServerSocket(0).use { it.localPort }
+
+/** The direct route without any SSH server: what is not an SSH server does not count. */
+class RouteTest {
+    private val quiet = object : Prompter {
+        override fun ask(title: String, prompt: String, secret: Boolean, offerRemember: Boolean): Answer? = null
+        override fun confirm(title: String, question: String) = false
+    }
+
+    private fun cfg(first: String, route: Route, gatewayPort: Int = closedPort()) =
+        TunnelConfig(user = "tester", gateway = "127.0.0.1", gatewayPort = gatewayPort, hops = listOf(first),
+                     httpProxyPort = 18081, socksPort = 11081, route = route, directProbeMs = 500)
+
+    private fun failure(cfg: TunnelConfig, logged: MutableList<String>): String {
+        val t = Tunnel(cfg, quiet, Files.createTempDirectory("hoppla-android").toFile(),
+                       { synchronized(logged) { logged += it } })
+        val e = runCatching { t.connect() }.exceptionOrNull()
+        assertTrue(e is TunnelException, "$e")
+        return e.message!!
+    }
+
+    @Test
+    fun aWebServerIsNoSshServer() {
+        // e.g. a captive portal that accepts every connection: not "inside the network"
+        java.net.ServerSocket(0).use { server ->
+            thread(isDaemon = true) {
+                runCatching { server.accept().use { it.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\n".toByteArray()) } }
+            }
+            val logged = mutableListOf<String>()
+            val msg = failure(cfg("127.0.0.1:${server.localPort}", Route.AUTO), logged)
+            assertTrue(logged.any { "does not answer directly" in it }, "$logged")
+            assertEquals("The gateway refused the connection.", msg)
+        }
+    }
+
+    @Test
+    fun aSilentPortIsGivenUpQuickly() {
+        java.net.ServerSocket(0).use { server ->  // accepts (backlog) but never says anything
+            val logged = mutableListOf<String>()
+            val start = System.currentTimeMillis()
+            failure(cfg("127.0.0.1:${server.localPort}", Route.AUTO), logged)
+            assertTrue(System.currentTimeMillis() - start < 3000, "probe took too long")
+            assertTrue(logged.any { "does not answer directly" in it }, "$logged")
+        }
+    }
+
+    @Test
+    fun directNeverTouchesTheGateway() {
+        java.net.ServerSocket(0).use { gateway ->  // would notice a connection
+            gateway.soTimeout = 300
+            val logged = mutableListOf<String>()
+            val msg = failure(cfg("nohost.invalid", Route.DIRECT, gatewayPort = gateway.localPort), logged)
+            assertEquals("Cannot find nohost.invalid. Are you online?", msg)
+            assertTrue(runCatching { gateway.accept() }.isFailure, "the gateway was contacted")
         }
     }
 }
