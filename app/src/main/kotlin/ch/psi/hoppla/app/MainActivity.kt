@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var connect: Button
     private lateinit var browse: Button
+    private lateinit var openLink: Button
+    private lateinit var openLinks: CheckBox
     private lateinit var allBrowsers: CheckBox
     private lateinit var log: TextView
     private lateinit var forget: Button
@@ -50,6 +52,7 @@ class MainActivity : Activity() {
     /** What a home-screen launcher asked for; done as soon as the connection is up. */
     private var pending: Intent? = null
     private var pendingStartedLogin = false
+    private var pendingConnectedAt = 0L  // when the connection for it came up
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +89,12 @@ class MainActivity : Activity() {
             text = "Open PSI browser"
             setOnClickListener { saveFields(); openPsiBrowser(settings.startPage) }
         }
+        openLink = Button(this).apply { setOnClickListener { Hub.link?.let { openExternal(it) } } }
+        openLinks = CheckBox(this).apply {
+            text = "Open links from the command by themselves"
+            isChecked = settings.openLinks
+            setOnClickListener { settings.openLinks = isChecked }
+        }
         allBrowsers = CheckBox(this).apply {
             text = "Use in all browsers (Chrome, Edge, ...)"
             isChecked = settings.allBrowsers && ProxyVpnService.supported()
@@ -120,9 +129,12 @@ class MainActivity : Activity() {
                          "Several: separate with commas."))
             addView(label("Command on connect (optional)")); addView(command)
             addView(note("Runs on the last host above once connected, e.g. to start the service a port " +
-                         "forward leads to. Its output appears in the log; it is stopped when you disconnect."))
+                         "forward leads to. Its output appears in the log; it is stopped when you disconnect. " +
+                         "A link it prints to a forwarded port (http://localhost:PORT/...) gets an Open button."))
+            addView(openLinks)
             addView(status)
             addView(connect)
+            addView(openLink)
             addView(label("Start page of the PSI browser")); addView(startPage)
             addView(browse)
             addView(allBrowsers)
@@ -199,6 +211,12 @@ class MainActivity : Activity() {
     private fun onConnect() {
         if (Hub.state == State.DISCONNECTED) startLogin()
         else TunnelService.start(this, TunnelService.ACTION_DISCONNECT)
+    }
+
+    /** A forwarded port in the phone's own browser (localhost needs no proxy). */
+    private fun openExternal(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
     }
 
     private fun openPsiBrowser(url: String) {
@@ -333,6 +351,7 @@ class MainActivity : Activity() {
         setIntent(Intent(this, MainActivity::class.java))  // do it once, not again after rotating the screen
         pending = intent
         pendingStartedLogin = false
+        pendingConnectedAt = 0L
         when (Hub.state) {
             State.CONNECTED -> runPending()
             State.CONNECTING -> {}  // runs when connected
@@ -342,8 +361,20 @@ class MainActivity : Activity() {
 
     private fun runPending() {
         val p = pending ?: return
-        pending = null
         val url = p.getStringExtra("url").orEmpty()
+        val local = Uri.parse(url).host in setOf("localhost", "127.0.0.1")
+        if (p.getStringExtra("target") == "external" && local && settings.command.isNotBlank()) {
+            // probably served by the command: wait until it prints its link, i.e. it is up (at most 2 min)
+            val now = System.currentTimeMillis()
+            if (pendingConnectedAt == 0L) pendingConnectedAt = now
+            val link = Hub.link
+            if (link == null && now - pendingConnectedAt < LINK_WAIT_MS) return
+            Hub.linkOpened = link  // this page instead of the link
+            pending = null
+            openExternal(url)
+            return
+        }
+        pending = null
         when (p.getStringExtra("target")) {
             "browser" -> openPsiBrowser(url.ifEmpty { settings.startPage })
             "external" -> ticker.postDelayed({  // give Android a moment to apply the proxy rules
@@ -386,17 +417,28 @@ class MainActivity : Activity() {
         forget.text = "Forget saved passwords ($saved)"
         forget.visibility = if (saved > 0) View.VISIBLE else View.GONE
         browse.visibility = if (s == State.CONNECTED) View.VISIBLE else View.GONE
+        val link = Hub.link.takeIf { s == State.CONNECTED }
+        openLink.visibility = if (link != null) View.VISIBLE else View.GONE
+        if (link != null) {
+            openLink.text = "Open " + link.substringAfter("://").substringBefore("?").removeSuffix("/")
+            if (settings.openLinks && Hub.linkOpened != link) {
+                Hub.linkOpened = link  // once per link, also if the screen is opened again
+                openExternal(link)
+            }
+        }
         user.isEnabled = s == State.DISCONNECTED
         cluster.isEnabled = s == State.DISCONNECTED
         gateway.isEnabled = s == State.DISCONNECTED
         for (i in 0 until route.childCount) route.getChildAt(i).isEnabled = s == State.DISCONNECTED
         forwards.isEnabled = s == State.DISCONNECTED
         command.isEnabled = s == State.DISCONNECTED
-        log.text = Hub.logText()
+        val text = Hub.logText()
+        if (log.text.toString() != text) log.text = text  // unchanged: keep a selection
     }
 
     companion object {
         const val ACTION_LAUNCH = "ch.psi.hoppla.LAUNCH"
+        private const val LINK_WAIT_MS = 120_000L
         private val ROUTES = listOf("auto", "gateway", "direct")  // Settings.route
         private val ROUTE_LABELS = listOf("Automatic", "Gateway", "Direct")
         private const val REQ_VPN = 7

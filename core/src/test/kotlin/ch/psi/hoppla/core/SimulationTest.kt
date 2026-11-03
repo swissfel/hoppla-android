@@ -162,6 +162,8 @@ class SimulationTest {
         val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"),
                             forwards = Tunnel.parseForwards("18098 -> localhost:$port"),
                             command = "fake-serve $port", logged = logged)
+        val links = mutableListOf<String>()
+        t.onLink = { synchronized(links) { links += it } }
         t.connect()
         try {
             // the command's output arrives in the log, and what it serves is reachable through the forward
@@ -172,6 +174,9 @@ class SimulationTest {
             Socket("127.0.0.1", 18098).use { s ->
                 assertEquals("fake service", s.getInputStream().bufferedReader().readLine())
             }
+            // the link it printed, pointed at the phone's end of the forward
+            while (synchronized(links) { links.isEmpty() } && System.currentTimeMillis() < deadline) Thread.sleep(100)
+            assertEquals(listOf("http://localhost:18098/?token=fake"), synchronized(links) { links.toList() })
         } finally {
             t.disconnect()
         }
@@ -372,6 +377,25 @@ class ForwardsTest {
             val e = runCatching { Tunnel.parseForwards(bad) }.exceptionOrNull()
             assertTrue(e is IllegalArgumentException && bad.split(" ")[0] in e.message!!, "$bad: $e")
         }
+    }
+}
+
+class LinkTest {
+    private val fw = Tunnel.parseForwards("18097 -> localhost:8097, 8888")
+
+    @Test
+    fun linksToForwardedPortsArePointedAtThePhonePort() {
+        assertEquals("http://localhost:18097/?token=ab-C_9",
+                     Tunnel.forwardedLink("| eco web: open http://localhost:8097/?token=ab-C_9.", fw))
+        assertEquals("http://localhost:8888/lab", Tunnel.forwardedLink("see (http://127.0.0.1:8888/lab)", fw))
+        assertEquals("http://localhost:8888", Tunnel.forwardedLink("http://localhost:9999/ http://localhost:8888", fw))
+    }
+
+    @Test
+    fun otherLinksAreIgnored() {
+        for (line in listOf("http://localhost:9999/", "https://www.psi.ch/", "http://otherhost:8097/", "port 8097"))
+            assertEquals(null, Tunnel.forwardedLink(line, fw), line)
+        assertEquals(null, Tunnel.forwardedLink("http://localhost:8097/", Tunnel.parseForwards("8097 -> otherhost:8097")))
     }
 }
 
