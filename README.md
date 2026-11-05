@@ -48,7 +48,9 @@ the choice. The status shows which route was taken.
 script that starts the service a port forward leads to. It runs with a terminal, its output appears in
 Hoppla's log, and it is stopped when you disconnect (like closing an ssh window). When it prints a link to a forwarded
 port (`http://localhost:8888/...`, as many web services do on start), Hoppla shows an *Open* button for it
-and, with *Open links from the command by themselves*, opens it in your browser. A launcher for such a page
+and, with *Open links from the command by themselves*, opens it in your browser. Many servers print their
+address twice, first without and then with a login token: Hoppla takes the one with the token and waits two
+seconds for it before opening. A launcher for such a page
 waits until the link has appeared, i.e. until the service is up.
 
 ## Status

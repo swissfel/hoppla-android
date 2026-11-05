@@ -98,6 +98,7 @@ class Tunnel(
     var onState: (State, String) -> Unit = { _, _ -> }
     /** A link to a forwarded port appeared in the command's output (already pointing at the phone port). */
     var onLink: (String) -> Unit = {}
+    @Volatile private var lastLink: String? = null
 
     init {
         if (System.getProperty("hoppla.debug") == "1" || DEBUG) {
@@ -290,6 +291,8 @@ class Tunnel(
         ch.setCommand(text)
         ch.setPty(true)
         ch.setPtyType("dumb")
+        // wide, so programs that wrap their output at the terminal width do not cut links (and their tokens)
+        ch.setPtySize(COMMAND_COLUMNS, 40, 0, 0)
         val out = ch.inputStream
         ch.connect(15_000)
         command = ch
@@ -299,7 +302,14 @@ class Tunnel(
             while (true) {
                 val line = runCatching { lines.readLine() }.getOrNull() ?: break
                 if (line.isNotBlank()) log("| ${line.trimEnd()}")
-                forwardedLink(line, cfg.forwards)?.let { onLink(it) }
+                forwardedLink(line, cfg.forwards)?.let { found ->
+                    // servers often print their address first without, then with the token: keep the better one
+                    val best = preferredLink(lastLink, found)
+                    if (best != lastLink) {
+                        lastLink = best
+                        onLink(best)
+                    }
+                }
             }
             if (!stopping) {
                 val code = ch.exitStatus
@@ -475,6 +485,28 @@ class Tunnel(
          * this device: "http://localhost:8097/?token=x" with "18097 -> localhost:8097" gives
          * "http://localhost:18097/?token=x". Links to ports that are not forwarded give null.
          */
+        const val COMMAND_COLUMNS = 500
+
+        /**
+         * Which of two links from the command's output to use. For the same server (scheme, host and port)
+         * a link with a token beats one without, and a longer link that starts with the other beats it
+         * (e.g. ".../lab?token=x" over ".../lab"); a link without a token never replaces one with a token.
+         * A link to another server is newer news and replaces the old one.
+         */
+        fun preferredLink(old: String?, new: String): String {
+            if (old == null) return new
+            fun origin(u: String) = u.substringBefore("://") + "://" + u.substringAfter("://").substringBefore("/").substringBefore("?")
+            if (origin(old) != origin(new)) return new
+            val oldToken = "token=" in old
+            val newToken = "token=" in new
+            return when {
+                newToken && !oldToken -> new
+                oldToken && !newToken -> old
+                new.length > old.length && new.startsWith(old.trimEnd('/')) -> new
+                else -> old
+            }
+        }
+
         fun forwardedLink(line: String, forwards: List<Forward>): String? {
             for (m in LOCAL_URL.findAll(line)) {
                 val (scheme, _, portText, rest) = m.destructured

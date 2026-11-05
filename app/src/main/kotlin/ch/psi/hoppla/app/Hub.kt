@@ -46,10 +46,20 @@ object Hub {
         changed()
     }
 
+    /** When [link] last changed: a server may print a better link (with its token) right after the first. */
+    @Volatile var linkSince: Long = 0L
+        private set
+
     fun setLink(url: String?) {
         link = url
+        linkSince = System.currentTimeMillis()
         changed()
     }
+
+    /** The link has not changed for a moment, so it is the one to open. */
+    fun linkSettled(): Boolean = link != null && System.currentTimeMillis() - linkSince >= LINK_SETTLE_MS
+
+    const val LINK_SETTLE_MS = 2000L
 
     fun logText(): String = synchronized(logLines) { logLines.joinToString("\n") }
 

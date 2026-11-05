@@ -175,8 +175,9 @@ class SimulationTest {
                 assertEquals("fake service", s.getInputStream().bufferedReader().readLine())
             }
             // the link it printed, pointed at the phone's end of the forward
-            while (synchronized(links) { links.isEmpty() } && System.currentTimeMillis() < deadline) Thread.sleep(100)
-            assertEquals(listOf("http://localhost:18098/?token=fake"), synchronized(links) { links.toList() })
+            // the fake service prints its plain address first, the one with the token a moment later
+            while (synchronized(links) { links.none { "token=" in it } } && System.currentTimeMillis() < deadline) Thread.sleep(100)
+            assertEquals("http://localhost:18098/?token=fake", synchronized(links) { links.last() })
         } finally {
             t.disconnect()
         }
@@ -396,6 +397,16 @@ class LinkTest {
         for (line in listOf("http://localhost:9999/", "https://www.psi.ch/", "http://otherhost:8097/", "port 8097"))
             assertEquals(null, Tunnel.forwardedLink(line, fw), line)
         assertEquals(null, Tunnel.forwardedLink("http://localhost:8097/", Tunnel.parseForwards("8097 -> otherhost:8097")))
+
+        // the link with the token wins, whatever the order
+        val plain = "http://localhost:18097/"
+        val token = "http://localhost:18097/?token=abc"
+        assertEquals(token, Tunnel.preferredLink(plain, token))
+        assertEquals(token, Tunnel.preferredLink(token, plain))
+        assertEquals(token, Tunnel.preferredLink(token, "http://localhost:18097/lab"))
+        assertEquals("http://localhost:18097/lab?x=1", Tunnel.preferredLink("http://localhost:18097/lab", "http://localhost:18097/lab?x=1"))
+        assertEquals("http://localhost:18888/", Tunnel.preferredLink(token, "http://localhost:18888/"))  // another server
+        assertEquals(plain, Tunnel.preferredLink(null, plain))
     }
 }
 
