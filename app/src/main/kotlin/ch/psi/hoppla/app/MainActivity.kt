@@ -215,6 +215,7 @@ class MainActivity : Activity() {
 
     /** A forwarded port in the phone's own browser (localhost needs no proxy). */
     private fun openExternal(url: String) {
+        Hub.log("Opening $url")
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
     }
@@ -368,7 +369,7 @@ class MainActivity : Activity() {
             val now = System.currentTimeMillis()
             if (pendingConnectedAt == 0L) pendingConnectedAt = now
             val link = Hub.link
-            if (link == null && now - pendingConnectedAt < LINK_WAIT_MS) return
+            if (!Hub.linkSettled() && now - pendingConnectedAt < LINK_WAIT_MS) return
             Hub.linkOpened = link  // this page instead of the link
             pending = null
             openExternal(url)
@@ -421,7 +422,7 @@ class MainActivity : Activity() {
         openLink.visibility = if (link != null) View.VISIBLE else View.GONE
         if (link != null) {
             openLink.text = "Open " + link.substringAfter("://").substringBefore("?").removeSuffix("/")
-            if (settings.openLinks && Hub.linkOpened != link) {
+            if (settings.openLinks && Hub.linkOpened != link && Hub.linkSettled()) {
                 Hub.linkOpened = link  // once per link, also if the screen is opened again
                 openExternal(link)
             }
