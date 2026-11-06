@@ -7,6 +7,8 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.app.PendingIntent
+import ch.psi.hoppla.core.State
 import java.net.InetAddress
 import java.net.ServerSocket
 import kotlin.concurrent.thread
@@ -36,7 +38,12 @@ class ProxyVpnService : VpnService() {
                     .addDisallowedApplication(packageName)  // Hoppla's own connections stay outside
                     .setHttpProxy(ProxyInfo.buildPacProxy(Uri.parse(pacUrl)))
                     .setMetered(false)
+                    // tapping Hoppla's VPN entry in Android's settings / quick settings opens the app
+                    .setConfigureIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                                                                  PendingIntent.FLAG_IMMUTABLE))
                     .establish()
+                running = this
+                watchdog()
                 Hub.log("All browsers: PSI addresses go through the tunnel (proxy rules: $pacUrl).")
             } catch (e: Exception) {
                 Hub.log("Could not switch on 'Use in all browsers': $e")
@@ -66,11 +73,29 @@ class ProxyVpnService : VpnService() {
         return "http://127.0.0.1:${s.localPort}/hoppla.pac"
     }
 
-    private fun shutDown() {
+    /** Safety net: the VPN part never outlives the connection (whatever ended it). */
+    private fun watchdog() = thread(isDaemon = true, name = "vpn-watchdog") {
+        var since = 0L
+        while (tun != null) {
+            Thread.sleep(2000)
+            if (Hub.state == State.CONNECTED) {
+                since = 0L
+            } else {
+                if (since == 0L) since = System.currentTimeMillis()
+                if (System.currentTimeMillis() - since > 6000) {
+                    Hub.log("'Use in all browsers' switched off: not connected.")
+                    shutDown()
+                }
+            }
+        }
+    }
+
+    fun shutDown() {
         runCatching { tun?.close() }
         runCatching { pac?.close() }
         tun = null
         pac = null
+        if (running === this) running = null
         stopSelf()
     }
 
@@ -86,6 +111,7 @@ class ProxyVpnService : VpnService() {
 
     companion object {
         private const val ACTION_STOP = "stop"
+        @Volatile private var running: ProxyVpnService? = null
 
         fun supported() = Build.VERSION.SDK_INT >= 29
 
@@ -94,7 +120,9 @@ class ProxyVpnService : VpnService() {
         }
 
         fun stop(c: Context) {
-            c.startService(Intent(c, ProxyVpnService::class.java).setAction(ACTION_STOP))
+            val r = running
+            if (r != null) r.shutDown()  // directly: starting a service can be refused in the background
+            else runCatching { c.startService(Intent(c, ProxyVpnService::class.java).setAction(ACTION_STOP)) }
         }
 
         /** Only PSI addresses go to the tunnel; plain names (e.g. "jupytera") are resolved inside PSI. */

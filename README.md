@@ -25,12 +25,15 @@ browse PSI-internal pages in a built-in **PSI browser**.
 
 **Home screen:** *Add launcher* puts icons on your home screen: *connect*, the *PSI browser*, or a single
 page (e.g. a Jupyter address) in the PSI browser or in your own browser. Tapping one logs in first if needed.
-Long-press the Hoppla icon for quick actions.
+Long-press the Hoppla icon for quick actions. Hoppla asks for each launcher's name before adding it, and
+*Rename launchers* changes the name of one already on the home screen (most home screens cannot do that themselves).
 
 If a page does not load, the PSI browser says why. A page that is "not available" may not exist under that
 name inside PSI, or the service may be off; for internal certificates it asks whether to continue.
 
-While connected, a notification keeps the connection alive (with a *Disconnect* button). Other apps can
+While connected, a notification keeps the connection alive (with a *Disconnect* button). *Disconnect* takes
+effect at once, also when the network has changed meanwhile; the VPN part of *Use in all browsers* (key
+symbol) always ends with the connection. Other apps can
 use the HTTP proxy `127.0.0.1:8080` or the SOCKS5 proxy `127.0.0.1:1080` if they offer proxy settings.
 
 **Port forwards** (optional): a web service that only listens on the host itself (`localhost`) is not
@@ -50,7 +53,8 @@ Hoppla's log, and it is stopped when you disconnect (like closing an ssh window)
 port (`http://localhost:8888/...`, as many web services do on start), Hoppla shows an *Open* button for it
 and, with *Open links from the command by themselves*, opens it in your browser. Many servers print their
 address twice, first without and then with a login token: Hoppla takes the one with the token and waits two
-seconds for it before opening. A launcher for such a page
+seconds for it before opening. If the link points to a port that is not in *Port forwards* (e.g. Jupyter took
+8889 because 8888 was busy), Hoppla forwards that port by itself. A launcher for such a page
 waits until the link has appeared, i.e. until the service is up.
 
 ## Status
