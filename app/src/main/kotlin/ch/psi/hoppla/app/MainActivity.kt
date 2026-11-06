@@ -146,6 +146,7 @@ class MainActivity : Activity() {
             addView(Button(context).apply { text = "Add launcher: connect"; setOnClickListener { pinConnect() } })
             addView(Button(context).apply { text = "Add launcher: PSI browser"; setOnClickListener { pinBrowser() } })
             addView(Button(context).apply { text = "Add launcher for a page ..."; setOnClickListener { pinPage() } })
+            addView(Button(context).apply { text = "Rename launchers ..."; setOnClickListener { renameLaunchers() } })
             addView(TextView(context).apply {
                 setPadding(0, pad, 0, 0)
                 text = "While connected, other apps can use the HTTP proxy 127.0.0.1:${Hub.HTTP_PROXY_PORT} " +
@@ -290,11 +291,60 @@ class MainActivity : Activity() {
         sm.requestPinShortcut(info, null)  // Android shows its own "Add to home screen" confirmation
     }
 
-    private fun pinConnect() = pin("connect", "Hoppla connect", launcherIntent("connect"))
+    /** Each launcher its own id: a second one must not rename the first. */
+    private fun newId(kind: String) = "$kind-${System.currentTimeMillis()}"
+
+    /** Ask for the launcher's name first (home screens usually cannot rename launchers themselves). */
+    private fun askName(title: String, suggestion: String, then: (String) -> Unit) {
+        val name = EditText(this).apply {
+            setText(suggestion); setSelectAllOnFocus(true); isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(Hub.dp(context, 20), Hub.dp(context, 8), Hub.dp(context, 20), 0)
+            addView(name, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage("Name on the home screen:")
+            .setView(box)
+            .setPositiveButton("OK") { _, _ -> then(name.text.toString().trim().ifEmpty { suggestion }) }
+            .setNegativeButton("Cancel", null)
+            .show()
+        name.requestFocus()
+    }
+
+    private fun pinConnect() = askName("Launcher: connect", "Hoppla connect") {
+        pin(newId("connect"), it, launcherIntent("connect"))
+    }
 
     private fun pinBrowser() {
         saveFields()
-        pin("browser", "PSI browser", launcherIntent("browser", settings.startPage))
+        askName("Launcher: PSI browser", "PSI browser") {
+            pin(newId("browser"), it, launcherIntent("browser", settings.startPage))
+        }
+    }
+
+    /** Pinned launchers keep their name on most home screens; the app that made them can change it. */
+    private fun renameLaunchers() {
+        val sm = getSystemService(ShortcutManager::class.java) ?: return
+        val pinned = sm.pinnedShortcuts.filter { it.isEnabled }.sortedBy { it.shortLabel.toString() }
+        if (pinned.isEmpty()) {
+            Toast.makeText(this, "There are no Hoppla launchers on the home screen.", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename which launcher?")
+            .setItems(pinned.map { it.longLabel ?: it.shortLabel }.map { it.toString() }.toTypedArray()) { _, i ->
+                val s = pinned[i]
+                askName("Rename launcher", s.longLabel?.toString() ?: s.shortLabel.toString()) { label ->
+                    sm.updateShortcuts(listOf(ShortcutInfo.Builder(this, s.id)
+                        .setShortLabel(label.take(25)).setLongLabel(label).build()))
+                    Toast.makeText(this, "Renamed to \"$label\".", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pinPage() {
@@ -329,7 +379,7 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Also switch on 'Use in all browsers', otherwise your browser " +
                                          "cannot reach PSI pages.", Toast.LENGTH_LONG).show()
                 }
-                pin("page-" + address.hashCode(), label,
+                pin(newId("page"), label,
                     launcherIntent(if (external) "external" else "browser", BrowserActivity.normalize(address)))
             }
             .setNegativeButton("Cancel", null)

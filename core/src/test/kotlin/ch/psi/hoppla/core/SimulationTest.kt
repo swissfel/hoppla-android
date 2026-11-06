@@ -188,6 +188,34 @@ class SimulationTest {
     }
 
     @Test
+    fun j_aPortTheCommandPrintsIsForwardedByItself() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val port = java.net.ServerSocket(0).use { it.localPort }  // chosen by "the service", not configured
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        val logged = mutableListOf<String>()
+        val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"),
+                            forwards = emptyList(), command = "fake-serve $port", logged = logged)
+        val links = mutableListOf<String>()
+        t.onLink = { synchronized(links) { links += it } }
+        t.connect()
+        try {
+            val deadline = System.currentTimeMillis() + 8000
+            while (synchronized(links) { links.none { "token=" in it } } && System.currentTimeMillis() < deadline) Thread.sleep(100)
+            val link = synchronized(links) { links.last() }
+            println("link: $link")
+            assertTrue("token=fake" in link, "the link with the token")
+            // the port it names is reachable on this device and leads to the service
+            val local = java.net.URI(link).port
+            Socket("127.0.0.1", local).use { s ->
+                assertEquals("fake service", s.getInputStream().bufferedReader().readLine())
+            }
+        } finally {
+            t.disconnect()
+        }
+    }
+
+    @Test
     fun d_typoThenCorrectPassword() {
         assumeTrue("fake hopx not running", reachable())
         Thread.sleep(6000)

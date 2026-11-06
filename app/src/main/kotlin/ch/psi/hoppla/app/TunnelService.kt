@@ -74,18 +74,23 @@ class TunnelService : Service() {
                 Hub.log(e.toString())
                 Hub.tunnel = null
                 Hub.update(State.DISCONNECTED, Tunnel.explain(e))
+                ProxyVpnService.stop(this)  // never leave the VPN part (key symbol) or the notification behind
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
         }
     }
 
     private fun disconnect() {
+        ProxyVpnService.stop(this)  // also if the tunnel is already gone but the VPN part is still up
         val t = Hub.tunnel
         if (t == null) {
+            Hub.update(State.DISCONNECTED, "Disconnected.")
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
         }
-        thread { t.disconnect() }
+        thread { runCatching { t.disconnect() } }
     }
 
     private fun goForeground(text: String) {

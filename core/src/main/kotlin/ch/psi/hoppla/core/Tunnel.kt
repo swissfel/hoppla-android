@@ -98,6 +98,8 @@ class Tunnel(
     var onState: (State, String) -> Unit = { _, _ -> }
     /** A link to a forwarded port appeared in the command's output (already pointing at the phone port). */
     var onLink: (String) -> Unit = {}
+    /** Ports the command's links pointed at that were forwarded by themselves: port on the host -> on the phone. */
+    private val autoForwards = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     @Volatile private var lastLink: String? = null
 
     init {
@@ -131,6 +133,8 @@ class Tunnel(
         check(state == State.DISCONNECTED) { "already connected" }
         if (cfg.hops.isEmpty()) throw TunnelException("No host to hop through.")
         stopping = false
+        lastLink = null
+        autoForwards.clear()
         val (firstHost, firstPort) = hostPort(cfg.hops.first())
         direct = when (cfg.route) {
             Route.DIRECT -> true
@@ -198,21 +202,33 @@ class Tunnel(
         }
     }
 
+    /**
+     * Ends everything at once for the user; the SSH connections are closed in the background, because
+     * closing a connection whose network is gone (e.g. after switching from Wi-Fi to mobile data) can
+     * block for minutes.
+     */
     fun disconnect(quiet: Boolean = false) {
         stopping = true
-        command?.let { ch ->  // first: it may be serving what the forwards lead to
-            runCatching { ch.sendSignal("HUP") }
-            runCatching { ch.disconnect() }  // closes its terminal: the command gets SIGHUP from it too
-        }
+        val cmd = command
+        val hops = hopSessions.toList().asReversed()
+        val sh = shell
+        val gw = gateway
         command = null
-        servers.forEach { it.stop() }
-        servers.clear()
-        hopSessions.asReversed().forEach { runCatching { it.disconnect() } }
         hopSessions.clear()
-        runCatching { shell?.disconnect() }
-        runCatching { gateway?.disconnect() }
         cluster = null; shell = null; gateway = null
+        servers.forEach { it.stop() }  // local, quick: frees the proxy ports right away
+        servers.clear()
+        (hops + listOfNotNull(gw)).forEach { releaseLocalPorts(it) }  // the forwards' ports too, for a quick reconnect
         if (!quiet) setState(State.DISCONNECTED, "Disconnected.")
+        thread(isDaemon = true, name = "hoppla-close") {
+            cmd?.let { ch ->  // first: it may be serving what the forwards lead to
+                runCatching { ch.sendSignal("HUP") }
+                runCatching { ch.disconnect() }  // closes its terminal: the command gets SIGHUP from it too
+            }
+            hops.forEach { runCatching { it.disconnect() } }
+            runCatching { sh?.disconnect() }
+            runCatching { gw?.disconnect() }
+        }
     }
 
     /** Opens host:port inside PSI through the cluster connection. */
@@ -302,7 +318,7 @@ class Tunnel(
             while (true) {
                 val line = runCatching { lines.readLine() }.getOrNull() ?: break
                 if (line.isNotBlank()) log("| ${line.trimEnd()}")
-                forwardedLink(line, cfg.forwards)?.let { found ->
+                (forwardedLink(line, cfg.forwards) ?: autoForwardedLink(line))?.let { found ->
                     // servers often print their address first without, then with the token: keep the better one
                     val best = preferredLink(lastLink, found)
                     if (best != lastLink) {
@@ -317,6 +333,43 @@ class Tunnel(
             }
         }
     }
+
+    /**
+     * A link from the command to a port on its host that is not forwarded (e.g. Jupyter took 8889 because
+     * 8888 was busy): forward that port now, on the same port number on the phone if it is free, and give
+     * the link as it opens on the phone.
+     */
+    private fun autoForwardedLink(line: String): String? {
+        val host = cluster ?: return null
+        for ((scheme, port, rest) in localLinks(line)) {
+            if (port < 1024) continue  // not a self-started web service
+            val local = autoForwards[port] ?: try {
+                val wanted = if (portFree(port)) port else 0
+                host.setPortForwardingL("127.0.0.1", wanted, "localhost", port).also {
+                    autoForwards[port] = it
+                    log("Port $port of ${hostPort(cfg.hops.last()).first} is now reachable on this device as port $it.")
+                }
+            } catch (e: Exception) {
+                log("Could not forward port $port: ${e.message}")
+                continue
+            }
+            return "$scheme://localhost:$local$rest"
+        }
+        return null
+    }
+
+    /** Stop the local listeners of a session's port forwards (local only, never blocks on the network). */
+    private fun releaseLocalPorts(s: Session) {
+        runCatching {
+            for (f in s.portForwardingL) {  // "localPort:host:hostPort"
+                f.substringBefore(":").toIntOrNull()?.let { runCatching { s.delPortForwardingL("127.0.0.1", it) } }
+            }
+        }
+    }
+
+    private fun portFree(port: Int) = runCatching {
+        java.net.ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1")).close()
+    }.isSuccess
 
     /** hopx needs an interactive session with its own terminal before it forwards anything. */
     private fun openSetupConnection(gw: Session) {
@@ -486,6 +539,12 @@ class Tunnel(
          * "http://localhost:18097/?token=x". Links to ports that are not forwarded give null.
          */
         const val COMMAND_COLUMNS = 500
+
+        /** The localhost links in [line]: (scheme, port, path-and-query), e.g. ("http", 8889, "/lab?token=x"). */
+        fun localLinks(line: String): List<Triple<String, Int, String>> = LOCAL_URL.findAll(line).map { m ->
+            val (scheme, _, portText, rest) = m.destructured
+            Triple(scheme, portText.toIntOrNull() ?: if (scheme == "https") 443 else 80, rest.trimEnd('.', ',', ';', ')', ']'))
+        }.toList()
 
         /**
          * Which of two links from the command's output to use. For the same server (scheme, host and port)
