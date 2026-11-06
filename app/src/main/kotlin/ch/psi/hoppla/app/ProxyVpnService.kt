@@ -129,6 +129,7 @@ class ProxyVpnService : VpnService() {
         fun pacScript(port: Int) = """
             function FindProxyForURL(url, host) {
               host = host.toLowerCase();
+              if (host == "localhost" || shExpMatch(host, "127.*")) return "DIRECT";  // this phone (forwards)
               if (isPlainHostName(host) || host == "psi.ch" || dnsDomainIs(host, ".psi.ch") ||
                   shExpMatch(host, "129.129.*"))
                 return "PROXY 127.0.0.1:$port";
