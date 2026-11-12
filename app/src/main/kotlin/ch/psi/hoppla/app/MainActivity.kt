@@ -130,7 +130,8 @@ class MainActivity : Activity() {
             addView(label("Command on connect (optional)")); addView(command)
             addView(note("Runs on the last host above once connected, e.g. to start the service a port " +
                          "forward leads to. Its output appears in the log; it is stopped when you disconnect. " +
-                         "A link it prints to a forwarded port (http://localhost:PORT/...) gets an Open button."))
+                         "A link to one of its ports - printed (http://localhost:PORT/...) or opened by the " +
+                         "program itself, as Jupyter and eco do - gets an Open button, with its token."))
             addView(openLinks)
             addView(status)
             addView(connect)
@@ -217,6 +218,8 @@ class MainActivity : Activity() {
     /** A forwarded port in the phone's own browser (localhost needs no proxy). */
     private fun openExternal(url: String) {
         Hub.log("Opening $url")
+        // it is open now: the notification that offered it (TunnelService.offerLink) is done
+        runCatching { getSystemService(android.app.NotificationManager::class.java).cancel(TunnelService.LINK_ID) }
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
     }

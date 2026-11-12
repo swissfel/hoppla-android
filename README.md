@@ -49,13 +49,23 @@ the choice. The status shows which route was taken.
 
 **Command on connect** (optional): a command run on the last host in *Cluster* once connected, e.g. a
 script that starts the service a port forward leads to. It runs with a terminal, its output appears in
-Hoppla's log, and it is stopped when you disconnect (like closing an ssh window). When it prints a link to a forwarded
-port (`http://localhost:8888/...`, as many web services do on start), Hoppla shows an *Open* button for it
-and, with *Open links from the command by themselves*, opens it in your browser. Many servers print their
-address twice, first without and then with a login token: Hoppla takes the one with the token and waits two
-seconds for it before opening. If the link points to a port that is not in *Port forwards* (e.g. Jupyter took
+Hoppla's log, and it is stopped when you disconnect (like closing an ssh window). When it prints a link to
+one of its own ports (`http://localhost:8888/...`, `http://hot2.psi.ch:8097/...` or `http://0.0.0.0:8097/...`
+— Hoppla asks the host what it calls itself), Hoppla shows an *Open* button for it and, with *Open links
+from the command by themselves*, opens it in your browser. Many servers print their address twice, first
+without and then with a login token: Hoppla takes the one with the token and waits two seconds for it
+before opening; colours and other terminal escapes around the link are taken out, and a line the terminal
+broke is put together again. If the link points to a port that is not in *Port forwards* (e.g. Jupyter took
 8889 because 8888 was busy), Hoppla forwards that port by itself. A launcher for such a page
 waits until the link has appeared, i.e. until the service is up.
+
+Programs that open their page themselves instead of printing it (`jupyter lab`, `eco jupyterlab`, anything
+calling Python's `webbrowser` or `xdg-open`) would open it in a browser on the host, where nobody sees it.
+Hoppla therefore puts a browser stand-in in front of the command (`BROWSER` and an `xdg-open` of its own in
+a temporary directory, removed on disconnect): what such a program wants to open — the address with the
+token, the notebook, or the small page Jupyter writes and forwards from — becomes the link to open here.
+If the Hoppla screen is not in front when the link appears (the command may need a minute to start),
+Android does not let it open a browser, so it offers the page in a notification instead.
 
 ## Status
 

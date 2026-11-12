@@ -77,6 +77,9 @@ object Hub {
         visible = a?.let { WeakReference(it) }
     }
 
+    /** Whether a Hoppla screen is in front: then it opens a link itself (MainActivity.render). */
+    val isVisible: Boolean get() = visible?.get()?.isFinishing == false
+
     /** Asks in a dialog on whatever Hoppla screen is visible; blocks the calling (tunnel) thread. */
     val prompter = object : Prompter {
         override fun ask(title: String, prompt: String, secret: Boolean, offerRemember: Boolean): Answer? =
