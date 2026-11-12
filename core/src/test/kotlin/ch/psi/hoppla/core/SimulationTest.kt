@@ -216,6 +216,33 @@ class SimulationTest {
     }
 
     @Test
+    fun k_theAddressTheCommandOpensInABrowserIsTaken() {
+        assumeTrue("fake hopx not running", reachable())
+        Thread.sleep(6000)
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        val dir = Files.createTempDirectory("hoppla-android").toFile()
+        // the command does not print its address: it opens it itself, like Jupyter and eco do
+        val (t, _) = tunnel("secret", dir, Tunnel.parseHops("beamline-gw -> beamline-console"),
+                            command = "fake-browser $port")
+        val links = mutableListOf<String>()
+        t.onLink = { synchronized(links) { links += it } }
+        t.connect()
+        try {
+            val deadline = System.currentTimeMillis() + 10000
+            while (synchronized(links) { links.none { "/lab?token=" in it } } &&
+                   System.currentTimeMillis() < deadline) Thread.sleep(100)
+            val link = synchronized(links) { links.last() }
+            println("link: $link")
+            assertTrue("/lab?token=fake" in link, "the address from the page the command opened: $link")
+            Socket("127.0.0.1", java.net.URI(link).port).use { s ->
+                assertEquals("fake service", s.getInputStream().bufferedReader().readLine())
+            }
+        } finally {
+            t.disconnect()
+        }
+    }
+
+    @Test
     fun d_typoThenCorrectPassword() {
         assumeTrue("fake hopx not running", reachable())
         Thread.sleep(6000)
@@ -411,6 +438,7 @@ class ForwardsTest {
 
 class LinkTest {
     private val fw = Tunnel.parseForwards("18097 -> localhost:8097, 8888")
+    private val URL_WITH_TOKEN = "http://localhost:8888/lab?token=abc"
 
     @Test
     fun linksToForwardedPortsArePointedAtThePhonePort() {
@@ -433,8 +461,79 @@ class LinkTest {
         assertEquals(token, Tunnel.preferredLink(token, plain))
         assertEquals(token, Tunnel.preferredLink(token, "http://localhost:18097/lab"))
         assertEquals("http://localhost:18097/lab?x=1", Tunnel.preferredLink("http://localhost:18097/lab", "http://localhost:18097/lab?x=1"))
-        assertEquals("http://localhost:18888/", Tunnel.preferredLink(token, "http://localhost:18888/"))  // another server
+        assertEquals("http://localhost:18888/?token=z", Tunnel.preferredLink(token, "http://localhost:18888/?token=z"))  // another server
+        // a link with a token is never given up for one without: that is also what keeps a link a piece
+        // of output cut off in the middle ("http://localhost:18" so far) from replacing the good one
+        assertEquals(token, Tunnel.preferredLink(token, "http://localhost:18888/"))
         assertEquals(plain, Tunnel.preferredLink(null, plain))
+    }
+
+    @Test
+    fun coloursAndOtherTerminalEscapesAreTakenOutFirst() {
+        assertEquals("http://localhost:18097/?token=ab-C_9", Tunnel.forwardedLink(
+            Tunnel.plain("open \u001B[1;34mhttp://localhost:8097/?token=ab-C_9\u001B[0m"), fw))
+        assertEquals("open the page", Tunnel.plain("\u001B]0;a window title\u0007open\u0008 the\tpage\u001B[2K"))
+    }
+
+    @Test
+    fun theHostsOwnNameAndAddressesCountAsItself() {
+        val names = setOf("web2", "web2.psi.ch", "129.129.1.2")
+        assertEquals("http://localhost:18097/?token=x",
+                     Tunnel.forwardedLink("eco web on http://web2.psi.ch:8097/?token=x", fw, names))
+        assertEquals("http://localhost:18097/?token=x",
+                     Tunnel.forwardedLink("http://web2:8097/?token=x", fw, names))
+        assertEquals("http://localhost:18097/", Tunnel.forwardedLink("http://0.0.0.0:8097/", fw, names))
+        assertEquals(null, Tunnel.forwardedLink("http://other.psi.ch:8097/?token=x", fw, names))
+        assertTrue(Tunnel.isLocal("129.129.1.2", names))
+        assertTrue(!Tunnel.isLocal("129.129.9.9", names))
+    }
+
+    @Test
+    fun whatTheTerminalSendsBecomesLinesAgain() {
+        // CR LF and a lone CR (a line being rewritten) end a line; what follows waits for its end
+        assertEquals(listOf("one", "two") to "three",
+                     Tunnel.splitOutput("one\r\ntwo\rthree").let { (l, r) -> l.filter { it.isNotBlank() } to r })
+        // what arrived before the line end is one line, token and all (lines the terminal itself broke
+        // are put together again by LinkScanner, see LinkScannerTest)
+        val long = "x".repeat(Tunnel.COMMAND_COLUMNS - 20) + "open http://localhost:8888/lab?to"
+        val (lines, rest) = Tunnel.splitOutput(long + "ken=abc\r\n")
+        assertEquals("", rest)
+        assertEquals(1, lines.size)
+        assertEquals("http://localhost:8888/lab?token=abc", Tunnel.links(lines[0]).single().onHost())
+        // what has arrived of a line so far is given back, escapes and all, to be finished later
+        assertEquals(listOf<String>() to "open \u001B[1mhttp://localhost:8888/", Tunnel.splitOutput("open \u001B[1mhttp://localhost:8888/"))
+    }
+
+    @Test
+    fun theBrowserStandInPrintsWhatAProgramWantedToOpen() {
+        assumeTrue("no /bin/sh here", File("/bin/sh").exists())
+        val dir = Files.createTempDirectory("hoppla-standin").toFile()
+        try {
+            for (opener in listOf("xdg-open", "sensible-browser",
+                                  "python3 -c 'import webbrowser; webbrowser.open(\"%s\")'")) {
+                val call = if ("%s" in opener) opener.replace("%s", URL_WITH_TOKEN)
+                           else "$opener '$URL_WITH_TOKEN'"
+                val script = Tunnel.standInLines(dir.absolutePath) + call
+                val p = ProcessBuilder("/bin/sh", "-c", script).redirectErrorStream(true).start()
+                val said = p.inputStream.bufferedReader().readText().trim()
+                p.waitFor()
+                println("$opener -> $said")
+                assertEquals(URL_WITH_TOKEN, Tunnel.wantedByCommand(said), "what $opener printed: $said")
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun theAddressTheCommandWantedToOpenBeatsThePrintedOnes() {
+        assertEquals("http://localhost:8888/lab?token=x",
+                     Tunnel.wantedByCommand("hoppla-open: http://localhost:8888/lab?token=x"))
+        assertEquals("file:///tmp/jpserver-8888-open.html",
+                     Tunnel.wantedByCommand("| hoppla-open: file:///tmp/jpserver-8888-open.html"))
+        assertEquals(null, Tunnel.wantedByCommand("serving at http://localhost:8888/"))
+        assertEquals("http://localhost:18888/lab?token=x", Tunnel.preferredLink(
+            "http://localhost:18888/?token=x", "http://localhost:18888/lab?token=x", wanted = true))
     }
 }
 

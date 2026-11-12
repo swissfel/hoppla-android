@@ -20,6 +20,9 @@ import kotlin.concurrent.thread
 /** Keeps the tunnel alive while other apps / the PSI browser use it (foreground service). */
 class TunnelService : Service() {
 
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private val settled = Runnable { offerLink() }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -49,7 +52,13 @@ class TunnelService : Service() {
         Tunnel.DEBUG = false  // true: detailed SSH log (JSch) for troubleshooting
         val t = Tunnel(cfg, Hub.prompter, filesDir, Hub::log, SecretStore(this))
         Hub.setLink(null)
-        t.onLink = { Hub.setLink(it) }
+        Hub.linkOpened = null  // a new connection opens its link again, even if it is the same one
+        t.onLink = {
+            Hub.setLink(it)
+            // a server often prints a better link (with its token) right after the first one
+            main.removeCallbacks(settled)
+            main.postDelayed(settled, Hub.LINK_SETTLE_MS + 300)
+        }
         t.onState = { s, msg ->
             Hub.update(s, msg)
             if (s == State.CONNECTED) {
@@ -58,6 +67,8 @@ class TunnelService : Service() {
             }
             if (s == State.DISCONNECTED) {
                 Hub.setLink(null)
+                main.removeCallbacks(settled)
+                getSystemService(NotificationManager::class.java).cancel(LINK_ID)
                 ProxyVpnService.stop(this)
                 Hub.tunnel = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -93,6 +104,34 @@ class TunnelService : Service() {
         thread { runCatching { t.disconnect() } }
     }
 
+    /**
+     * The command's link has not changed for a moment, so it is the one to open. While a Hoppla screen
+     * is in front it opens the link itself (MainActivity.render); when it is not, Android does not let a
+     * service start a browser, so the page is offered in a notification instead - without it, a link
+     * that appears while the phone is elsewhere (the command may take a minute to start) is missed.
+     */
+    private fun offerLink() {
+        val url = Hub.link ?: return
+        if (!Settings(this).openLinks || Hub.linkOpened == url || !Hub.linkSettled() || Hub.isVisible) return
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(LINK_CHANNEL, "Pages of the command",
+                                                        NotificationManager.IMPORTANCE_HIGH))
+        val open = PendingIntent.getActivity(
+            this, 2,
+            Intent(this, MainActivity::class.java).setAction(MainActivity.ACTION_LAUNCH)
+                .putExtra("target", "external").putExtra("url", url)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val n = Notification.Builder(this, LINK_CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setContentTitle("Open " + url.substringAfter("://").substringBefore("?").removeSuffix("/"))
+            .setContentText("The command on the host opened this page.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        runCatching { nm.notify(LINK_ID, n) }
+    }
+
     private fun goForeground(text: String) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Connection", NotificationManager.IMPORTANCE_LOW))
@@ -117,7 +156,9 @@ class TunnelService : Service() {
 
     companion object {
         private const val CHANNEL = "connection"
+        private const val LINK_CHANNEL = "links"
         private const val NOTIFICATION_ID = 1
+        const val LINK_ID = 2  // "open the page the command started" (offerLink)
         const val ACTION_CONNECT = "connect"
         const val ACTION_DISCONNECT = "disconnect"
 
