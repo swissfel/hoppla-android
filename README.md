@@ -87,8 +87,10 @@ proxies and rate limit; its tests run against the desktop project's simulated ho
 ./gradlew :core:test -Dhoppla.fakeHop=127.0.0.1:2022
 ```
 
-`.github/workflows/build.yml` runs these tests, builds the APK on every push and publishes it on a
-`v*` tag. Releases are signed with the key in the repository secrets so updates install over older versions.
+`.github/workflows/build.yml` runs these tests and builds the APK on every push. To release, raise
+`versionName` (and `versionCode`) in `app/build.gradle.kts` and push to `main`: the workflow creates the
+tag `vX.Y.Z` and the release itself. Pushing a `v*` tag by hand works too. Releases are signed with the
+key in the repository secrets so updates install over older versions.
 
 ## License
 
