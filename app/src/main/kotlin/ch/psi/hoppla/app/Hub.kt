@@ -33,6 +33,18 @@ object Hub {
     private val main = Handler(Looper.getMainLooper())
     private var visible: WeakReference<Activity>? = null
 
+    /** Hands links with a token to browsers through a page of Hoppla (see OpenPage for why). */
+    val openPage = ch.psi.hoppla.core.OpenPage()
+
+    /**
+     * The address to give another app (a browser) for [url]: an address with a query (a login token)
+     * goes through [openPage], because browsers lose the token of an address another app hands them.
+     */
+    fun forBrowser(url: String): String =
+        if ('?' in url && (url.startsWith("http://") || url.startsWith("https://")))
+            runCatching { openPage.offer(url) }.getOrDefault(url)
+        else url
+
     const val HTTP_PROXY_PORT = 8080
     const val SOCKS_PORT = 1080
 

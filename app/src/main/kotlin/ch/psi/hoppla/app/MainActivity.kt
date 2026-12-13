@@ -220,7 +220,7 @@ class MainActivity : Activity() {
         Hub.log("Opening $url")
         // it is open now: the notification that offered it (TunnelService.offerLink) is done
         runCatching { getSystemService(android.app.NotificationManager::class.java).cancel(TunnelService.LINK_ID) }
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Hub.forBrowser(url)))) }
             .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
     }
 
@@ -432,7 +432,7 @@ class MainActivity : Activity() {
         when (p.getStringExtra("target")) {
             "browser" -> openPsiBrowser(url.ifEmpty { settings.startPage })
             "external" -> ticker.postDelayed({  // give Android a moment to apply the proxy rules
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Hub.forBrowser(url)))) }
                     .onFailure { Toast.makeText(this, "No browser found for $url", Toast.LENGTH_LONG).show() }
             }, 1500)
             else -> Toast.makeText(this, "Connected.", Toast.LENGTH_SHORT).show()
